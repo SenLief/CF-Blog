@@ -8,6 +8,11 @@ import {
   type MemoComposerValue
 } from "../components/memo/MemoComposer";
 
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
+}
+
 const quickTimeFormatter = new Intl.DateTimeFormat("zh-CN", {
   hour: "2-digit",
   minute: "2-digit"
@@ -30,6 +35,24 @@ export function QuickMemoPage() {
   const [sessionExpired, setSessionExpired] = useState(false);
   const [recentMemos, setRecentMemos] = useState<Memo[]>([]);
   const [notice, setNotice] = useState("");
+  const [installPrompt, setInstallPrompt] =
+    useState<BeforeInstallPromptEvent | null>(null);
+
+  useEffect(() => {
+    const onBeforeInstallPrompt = (event: Event) => {
+      event.preventDefault();
+      setInstallPrompt(event as BeforeInstallPromptEvent);
+    };
+    const onAppInstalled = () => {
+      setInstallPrompt(null);
+    };
+    window.addEventListener("beforeinstallprompt", onBeforeInstallPrompt);
+    window.addEventListener("appinstalled", onAppInstalled);
+    return () => {
+      window.removeEventListener("beforeinstallprompt", onBeforeInstallPrompt);
+      window.removeEventListener("appinstalled", onAppInstalled);
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -72,6 +95,15 @@ export function QuickMemoPage() {
     }
   };
 
+  const handleInstall = async () => {
+    if (!installPrompt) return;
+    await installPrompt.prompt();
+    const { outcome } = await installPrompt.userChoice;
+    if (outcome === "accepted") {
+      setInstallPrompt(null);
+    }
+  };
+
   const brandMark = Array.from(siteTitle)[0] ?? "纸";
 
   return (
@@ -86,6 +118,15 @@ export function QuickMemoPage() {
             </div>
           </div>
           <nav aria-label="快捷导航" className="quick-memo-links">
+            {installPrompt && (
+              <button
+                className="button primary small"
+                onClick={() => void handleInstall()}
+                type="button"
+              >
+                安装应用
+              </button>
+            )}
             <Link to="/memos">全部碎念</Link>
             <Link to="/">后台</Link>
           </nav>

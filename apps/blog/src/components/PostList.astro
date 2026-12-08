@@ -8,32 +8,44 @@ interface Props {
 }
 
 const { posts, site } = Astro.props;
+const firstCoverIndex = posts.findIndex((post) => Boolean(post.coverUrl));
 ---
 
 <div class="post-list">
   {posts.length === 0 && <p class="empty-state">还没有公开文章。</p>}
-  {posts.map((post) => (
-    <article class="post-card">
-      <a href={`/posts/${post.slug}`} class="post-card-link">
-        <div class="post-card-main">
-          <h2>{post.title}</h2>
-          {post.excerpt && <p>{post.excerpt}</p>}
-        </div>
-        {post.coverUrl && <img src={post.coverUrl} alt="" loading="lazy" />}
-      </a>
-      <div class="post-card-footer">
-        {post.tags.length > 0 && (
-          <div class="tag-row">
-            {post.tags.map((tag) => <a href={`/tags/${encodeURIComponent(tag)}`}>#{tag}</a>)}
+  {posts.map((post, index) => {
+    const isLeadCover = index === firstCoverIndex;
+    return (
+      <article class="post-card">
+        <a href={`/posts/${post.slug}`} class="post-card-link">
+          <div class="post-card-main">
+            <h2>{post.title}</h2>
+            {post.excerpt && <p>{post.excerpt}</p>}
           </div>
-        )}
-        <div class="post-meta">
-          <time datetime={post.publishedAt ?? post.updatedAt}>
-            {formatDate(post.publishedAt ?? post.updatedAt, site.locale)}
-          </time>
-          {site.showReadingTime && <span>{post.readingMinutes} 分钟</span>}
+          {post.coverUrl && (
+            <img
+              src={post.coverUrl}
+              alt=""
+              decoding="async"
+              fetchpriority={isLeadCover ? "high" : undefined}
+              loading={isLeadCover ? undefined : "lazy"}
+            />
+          )}
+        </a>
+        <div class="post-card-footer">
+          {post.tags.length > 0 && (
+            <div class="tag-row">
+              {post.tags.map((tag) => <a href={`/tags/${encodeURIComponent(tag)}`}>#{tag}</a>)}
+            </div>
+          )}
+          <div class="post-meta">
+            <time datetime={post.publishedAt ?? post.updatedAt}>
+              {formatDate(post.publishedAt ?? post.updatedAt, site.locale)}
+            </time>
+            {site.showReadingTime && <span>{post.readingMinutes} 分钟</span>}
+          </div>
         </div>
-      </div>
-    </article>
-  ))}
+      </article>
+    );
+  })}
 </div>

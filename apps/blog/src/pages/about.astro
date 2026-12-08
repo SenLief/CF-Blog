@@ -34,7 +34,15 @@ const structuredData = post
         <p class="kicker">About</p>
         <h1>{post.title}</h1>
       </header>
-      {post.coverUrl && <img class="about-cover" src={post.coverUrl} alt="" />}
+      {post.coverUrl && (
+        <img
+          class="about-cover"
+          src={post.coverUrl}
+          alt=""
+          decoding="async"
+          fetchpriority="high"
+        />
+      )}
       <div class="prose" set:html={post.contentHtml} />
       {site.social.length > 0 && (
         <nav class="about-links" aria-label="社交链接">
@@ -59,4 +67,6 @@ const structuredData = post
   )}
 </BaseLayout>
 
-{post && <script is:inline src="/scripts/article.js"></script>}
+<script>
+  import "@/scripts/article";
+</script>

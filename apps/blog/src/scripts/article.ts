@@ -1,8 +1,8 @@
-const article = document.querySelector("[data-article]");
-const toc = document.querySelector("[data-toc]");
-const sidebar = document.querySelector("[data-article-sidebar]");
+const article = document.querySelector<HTMLElement>("[data-article]");
+const toc = document.querySelector<HTMLElement>("[data-toc]");
+const sidebar = document.querySelector<HTMLElement>("[data-article-sidebar]");
 
-const escapeHtml = (value) =>
+const escapeHtml = (value: string): string =>
   value
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")
@@ -10,7 +10,7 @@ const escapeHtml = (value) =>
     .replaceAll('"', "&quot;");
 
 if (article && toc) {
-  const headings = [...article.querySelectorAll("h2, h3")];
+  const headings = [...article.querySelectorAll<HTMLElement>("h2, h3")];
   if (headings.length > 1) {
     if (sidebar) sidebar.hidden = false;
     toc.hidden = false;
@@ -21,7 +21,7 @@ if (article && toc) {
       )
       .join("")}</ol>`;
 
-    const links = [...toc.querySelectorAll("a[data-heading-id]")];
+    const links = [...toc.querySelectorAll<HTMLAnchorElement>("a[data-heading-id]")];
     const setActiveHeading = () => {
       const marker = Math.min(180, window.innerHeight * 0.22);
       let activeHeading = headings[0];
@@ -32,6 +32,7 @@ if (article && toc) {
           break;
         }
       }
+      if (!activeHeading) return;
       for (const link of links) {
         const isActive = link.dataset.headingId === activeHeading.id;
         if (isActive) {
@@ -58,13 +59,13 @@ if (article && toc) {
   }
 }
 
-document.querySelectorAll(".prose pre").forEach((pre) => {
+document.querySelectorAll<HTMLElement>(".prose pre").forEach((pre) => {
   const code = pre.querySelector("code");
   pre.insertAdjacentHTML(
     "beforeend",
     '<button class="copy-code" type="button">复制</button>'
   );
-  const button = pre.querySelector(".copy-code");
+  const button = pre.querySelector<HTMLButtonElement>(".copy-code");
   button?.addEventListener("click", async () => {
     const text = code
       ? (code.textContent ?? "")

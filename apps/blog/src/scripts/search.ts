@@ -1,19 +1,25 @@
-const input = document.querySelector("[data-search-input]");
-const results = document.querySelector("[data-search-results]");
-let indexPromise = null;
+import type { SearchEntry } from "@cf-blog/contracts";
 
-const escapeHtml = (value) =>
+interface IndexedEntry extends SearchEntry {
+  haystack: string;
+}
+
+const input = document.querySelector<HTMLInputElement>("[data-search-input]");
+const results = document.querySelector<HTMLElement>("[data-search-results]");
+let indexPromise: Promise<IndexedEntry[]> | null = null;
+
+const escapeHtml = (value: string): string =>
   value
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;");
 
-function loadIndex() {
+function loadIndex(): Promise<IndexedEntry[]> {
   indexPromise ??= fetch("/search-index.json")
     .then((response) => {
       if (!response.ok) throw new Error(`Search index failed: ${response.status}`);
-      return response.json();
+      return response.json() as Promise<SearchEntry[]>;
     })
     .then((entries) =>
       entries.map((entry) => ({
@@ -38,7 +44,7 @@ input?.addEventListener("input", async () => {
     return;
   }
 
-  let index;
+  let index: IndexedEntry[];
   try {
     index = await loadIndex();
   } catch {

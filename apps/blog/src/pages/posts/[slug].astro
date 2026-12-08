@@ -70,7 +70,15 @@ const structuredData = {
         </div>
       )}
     </header>
-    {post.coverUrl && <img class="post-cover" src={post.coverUrl} alt="" />}
+    {post.coverUrl && (
+      <img
+        class="post-cover"
+        src={post.coverUrl}
+        alt=""
+        decoding="async"
+        fetchpriority="high"
+      />
+    )}
     {(site.showToc || series) && (
       <aside
         class="article-sidebar"
@@ -134,4 +142,6 @@ const structuredData = {
   <script is:inline type="application/ld+json" set:html={JSON.stringify(structuredData)} />
 </BaseLayout>
 
-<script is:inline src="/scripts/article.js"></script>
+<script>
+  import "@/scripts/article";
+</script>

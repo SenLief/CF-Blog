@@ -45,6 +45,7 @@ if (page > 1 && pageMemos.length === 0) {
 
 const memos = pageMemos.slice(0, PAGE_SIZE);
 const hasMemoImages = memos.some((memo) => memo.images.length > 0);
+const firstImageMemoIndex = memos.findIndex((memo) => memo.images.length > 0);
 const hasPreviousPage = page > 1;
 const hasNextPage = pageMemos.length > PAGE_SIZE;
 const previousPageHref = memoHref(page - 1);
@@ -80,7 +81,7 @@ const providerLabel = (provider: string) => videoProviderLabel(provider, "视频
     </header>
 
     <div class="memo-timeline" aria-label="碎念时间轴">
-      {memos.map((memo) => {
+      {memos.map((memo, memoIndex) => {
         const timestamp = memo.publishedAt ?? memo.createdAt;
         const visibleContent = memoTextWithoutTags(memo.content);
         return (
@@ -105,22 +106,28 @@ const providerLabel = (provider: string) => videoProviderLabel(provider, "视频
                       class={`memo-gallery memo-gallery-${memo.images.length}`}
                       data-memo-gallery
                     >
-                      {memo.images.map((image) => (
-                        <a
-                          data-memo-image
-                          href={image.url}
-                          target="_blank"
-                          rel="noreferrer"
-                        >
-                          <img
-                            alt={image.alt || "碎念图片"}
-                            height={image.height ?? undefined}
-                            loading="lazy"
-                            src={image.url}
-                            width={image.width ?? undefined}
-                          />
-                        </a>
-                      ))}
+                      {memo.images.map((image, imageIndex) => {
+                        const isLeadImage =
+                          memoIndex === firstImageMemoIndex && imageIndex === 0;
+                        return (
+                          <a
+                            data-memo-image
+                            href={image.url}
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            <img
+                              alt={image.alt || "碎念图片"}
+                              decoding="async"
+                              fetchpriority={isLeadImage ? "high" : undefined}
+                              height={image.height ?? undefined}
+                              loading={isLeadImage ? undefined : "lazy"}
+                              src={image.url}
+                              width={image.width ?? undefined}
+                            />
+                          </a>
+                        );
+                      })}
                     </div>
                   )}
                   {memo.videos.map((video) => (
@@ -233,4 +240,6 @@ const providerLabel = (provider: string) => videoProviderLabel(provider, "视频
   )}
 </BaseLayout>
 
-{hasMemoImages && <script is:inline src="/scripts/memo.js"></script>}
+<script>
+  import "@/scripts/memo";
+</script>
