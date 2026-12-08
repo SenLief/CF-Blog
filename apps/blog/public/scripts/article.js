@@ -59,15 +59,20 @@ if (article && toc) {
 }
 
 document.querySelectorAll(".prose pre").forEach((pre) => {
+  const code = pre.querySelector("code");
   pre.insertAdjacentHTML(
     "beforeend",
     '<button class="copy-code" type="button">复制</button>'
   );
   const button = pre.querySelector(".copy-code");
   button?.addEventListener("click", async () => {
-    await navigator.clipboard.writeText(
-      pre.textContent?.replace("复制", "") ?? ""
-    );
+    const text = code
+      ? (code.textContent ?? "")
+      : Array.from(pre.childNodes)
+          .filter((node) => node !== button)
+          .map((node) => node.textContent ?? "")
+          .join("");
+    await navigator.clipboard.writeText(text);
     button.textContent = "已复制";
     window.setTimeout(() => {
       button.textContent = "复制";

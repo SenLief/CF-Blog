@@ -1,29 +1,85 @@
+import { type ComponentType, lazy, Suspense } from "react";
 import { createBrowserRouter, RouterProvider } from "react-router-dom";
 import { Layout } from "./components/Layout";
-import { DashboardPage } from "./pages/DashboardPage";
-import { EditorPage } from "./pages/EditorPage";
-import { GroupDetailPage } from "./pages/GroupDetailPage";
-import { GroupsPage } from "./pages/GroupsPage";
-import { MediaPage } from "./pages/MediaPage";
-import { MemosPage } from "./pages/MemosPage";
-import { NewPostPage } from "./pages/NewPostPage";
-import { PostsPage } from "./pages/PostsPage";
-import { SettingsPage } from "./pages/SettingsPage";
+
+function lazyPage<TModule>(
+  loader: () => Promise<TModule>,
+  pick: (module: TModule) => ComponentType
+) {
+  const Component = lazy(async () => ({ default: pick(await loader()) }));
+  return (
+    <Suspense
+      fallback={
+        <div className="center-screen">
+          <span className="spinner" />
+          载入中…
+        </div>
+      }
+    >
+      <Component />
+    </Suspense>
+  );
+}
 
 const router = createBrowserRouter([
   {
     path: "/",
     element: <Layout />,
     children: [
-      { index: true, element: <DashboardPage /> },
-      { path: "posts", element: <PostsPage /> },
-      { path: "posts/new", element: <NewPostPage /> },
-      { path: "posts/:id", element: <EditorPage /> },
-      { path: "memos", element: <MemosPage /> },
-      { path: "groups", element: <GroupsPage /> },
-      { path: "groups/:id", element: <GroupDetailPage /> },
-      { path: "media", element: <MediaPage /> },
-      { path: "settings", element: <SettingsPage /> }
+      {
+        index: true,
+        element: lazyPage(
+          () => import("./pages/DashboardPage"),
+          (m) => m.DashboardPage
+        )
+      },
+      {
+        path: "posts",
+        element: lazyPage(() => import("./pages/PostsPage"), (m) => m.PostsPage)
+      },
+      {
+        path: "posts/new",
+        element: lazyPage(
+          () => import("./pages/NewPostPage"),
+          (m) => m.NewPostPage
+        )
+      },
+      {
+        path: "posts/:id",
+        element: lazyPage(
+          () => import("./pages/EditorPage"),
+          (m) => m.EditorPage
+        )
+      },
+      {
+        path: "memos",
+        element: lazyPage(() => import("./pages/MemosPage"), (m) => m.MemosPage)
+      },
+      {
+        path: "groups",
+        element: lazyPage(
+          () => import("./pages/GroupsPage"),
+          (m) => m.GroupsPage
+        )
+      },
+      {
+        path: "groups/:id",
+        element: lazyPage(
+          () => import("./pages/GroupDetailPage"),
+          (m) => m.GroupDetailPage
+        )
+      },
+      {
+        path: "media",
+        element: lazyPage(() => import("./pages/MediaPage"), (m) => m.MediaPage)
+      },
+      {
+        path: "settings",
+        element: lazyPage(
+          () => import("./pages/SettingsPage"),
+          (m) => m.SettingsPage
+        )
+      }
     ]
   }
 ]);

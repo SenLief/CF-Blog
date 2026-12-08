@@ -176,10 +176,11 @@ export const api = {
       method: "POST",
       body: "{}"
     }),
-  render: (markdown: string) =>
+  render: (markdown: string, signal?: AbortSignal) =>
     request<{ html: string; excerpt: string; readingMinutes: number }>("/api/render", {
       method: "POST",
-      body: JSON.stringify({ markdown })
+      body: JSON.stringify({ markdown }),
+      signal
     }),
 
   listMedia: () => request<MediaItem[]>("/api/media"),

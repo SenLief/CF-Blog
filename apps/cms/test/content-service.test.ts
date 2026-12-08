@@ -1,9 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { getSiteSettings, listMemos, listPosts } = vi.hoisted(() => ({
+const { getSiteSettings, listMemos, listPosts, listPublicTags } = vi.hoisted(() => ({
   getSiteSettings: vi.fn(),
   listMemos: vi.fn(),
-  listPosts: vi.fn()
+  listPosts: vi.fn(),
+  listPublicTags: vi.fn()
 }));
 
 vi.mock("cloudflare:workers", () => ({
@@ -11,7 +12,11 @@ vi.mock("cloudflare:workers", () => ({
     constructor(_ctx: ExecutionContext, readonly env: Env) {}
   }
 }));
-vi.mock("../src/worker/db", () => ({ getSiteSettings, listPosts }));
+vi.mock("../src/worker/db", () => ({
+  getSiteSettings,
+  listPosts,
+  listPublicTags
+}));
 vi.mock("../src/worker/memo-service", () => ({ listMemos }));
 
 import { ContentService } from "../src/worker/content-service";
@@ -71,5 +76,27 @@ describe("public content service", () => {
       [db, { ...options, limit: 500, offset: 0 }],
       [db, { ...options, limit: 6, offset: 5 }]
     ]);
+  });
+
+  it("serves aggregated public tags and SQL-filtered tag posts", async () => {
+    listPublicTags.mockResolvedValue([{ name: "Cloudflare", count: 3 }]);
+    listPosts.mockResolvedValue([{ id: "post-1" }]);
+
+    const tagsResponse = await get("/tags");
+    const tagPostsResponse = await get("/posts?tag=Cloudflare&limit=500");
+
+    expect(tagsResponse.status).toBe(200);
+    expect(await tagsResponse.json()).toEqual([{ name: "Cloudflare", count: 3 }]);
+    expect(listPublicTags).toHaveBeenCalledExactlyOnceWith(db);
+
+    expect(tagPostsResponse.status).toBe(200);
+    expect(await tagPostsResponse.json()).toEqual([{ id: "post-1" }]);
+    expect(listPosts).toHaveBeenCalledExactlyOnceWith(db, {
+      status: "published",
+      tag: "Cloudflare",
+      excludeStandalonePages: true,
+      limit: 500,
+      offset: 0
+    });
   });
 });

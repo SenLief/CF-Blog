@@ -294,10 +294,17 @@ export interface PostBulkActionResult {
   postIds: string[];
 }
 
+// Construct from a string literal so RegExp.prototype.source contains literal
+// Unicode bounds rather than `\uXXXX` escapes, which non-JS regex engines
+// (such as RE2 and Rust regex used by MCP/LLM tool schema validators) reject.
+const contentSlugPattern = new RegExp(
+  "^[a-z0-9\u4e00-\u9fff]+(?:-[a-z0-9\u4e00-\u9fff]+)*$"
+);
+
 export const contentSlugSchema = z
   .string()
   .trim()
-  .regex(/^[a-z0-9\u4e00-\u9fff]+(?:-[a-z0-9\u4e00-\u9fff]+)*$/)
+  .regex(contentSlugPattern)
   .max(180);
 
 export const groupInputSchema = z.object({
@@ -311,6 +318,11 @@ export interface GroupReference {
   id: string;
   name: string;
   slug: string;
+}
+
+export interface TagSummary {
+  name: string;
+  count: number;
 }
 
 export interface SeriesPostLink {
@@ -442,6 +454,22 @@ export const videoProviderSchema = z.enum([
   "direct"
 ]);
 export type VideoProvider = z.infer<typeof videoProviderSchema>;
+
+export function videoProviderLabel(
+  provider: VideoProvider | string,
+  directLabel = "视频"
+): string {
+  switch (provider) {
+    case "youtube":
+      return "YouTube";
+    case "bilibili":
+      return "Bilibili";
+    case "vimeo":
+      return "Vimeo";
+    default:
+      return directLabel;
+  }
+}
 
 export type VideoPreview =
   | {

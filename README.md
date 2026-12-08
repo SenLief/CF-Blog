@@ -1,101 +1,107 @@
 # cf-blog
 
-一个为写作而生的 Cloudflare 原生个人博客。公开站点、写作后台与内容存储彼此分离；博客通过 Service Binding 读取内容，不向公开前台暴露管理 API。
+基于 Cloudflare 全栈基础设施构建的现代个人博客与内容发布系统。公开博客、写作后台、媒体存储与自动化接口彼此隔离，兼具纸质书般的阅读体验与边缘计算的低延迟响应。
 
-> 项目处于首个可用版本，适合个人部署和二次开发。正式使用前请完成 Cloudflare Access 配置，并自行评估数据备份与升级策略。
+- **双 Worker 隔离架构**：公开前台（Astro SSR）与写作后台（React + Hono）分离部署，前台仅通过 Service Binding 读取公开数据，不向公网暴露管理接口。
+- **完整内容工作流**：支持长文写作、实时预览、版本快照与回滚、乐观锁防覆盖、系列分组、独立关于页、碎念（Memos）与图文/视频素材库。
+- **零客户端 JS 语法高亮**：服务端统一完成 Markdown 安全清理与代码语法高亮，自动适配浅色与深色阅读主题。
+- **边缘性能优先**：接入 Cloudflare Cache API 边缘缓存、R2 条件请求（`ETag` / `304`）、D1 索引化查询与后台路由按需拆包。
+- **原生 MCP 集成**：内置无状态 Streamable HTTP `/mcp` 端点，支持通过 Codex 等 MCP 客户端安全检索、起草、更新与管理文章。
+
+---
 
 ## 界面预览
 
 | 博客首页 | 文章详情 |
 | --- | --- |
-| ![博客首页](docs/images/blog-home.jpg) | ![公开文章详情](docs/images/blog-post.jpg) |
+| ![博客首页](docs/images/blog-home.jpg) | ![文章详情](docs/images/blog-post.jpg) |
 
 | 后台概览 | 文章编辑器 |
 | --- | --- |
 | ![CMS 后台概览](docs/images/cms-dashboard.jpg) | ![CMS 文章编辑器](docs/images/cms-editor.jpg) |
 
-## 特性
+---
 
-### 博客前台
+## 核心功能
 
-- Astro SSR，响应式纸张风格界面，支持浅色、深色与跟随系统主题
-- 首页、文章详情、独立关于页、可选碎念时间轴、归档、标签、系列与上一篇/下一篇导航
-- 客户端搜索索引、RSS、Sitemap、Canonical URL 与基础 SEO 元数据
-- 阅读时长、目录、封面、站点图标、限时草稿预览
-- Markdown 内容经过服务端清理，原始 HTML 和任意 iframe 不会直接透传
+### 博客前台（`apps/blog`）
 
-### 写作后台
+- **阅读体验**：Astro SSR 服务端渲染，响应式纸张风格排版，支持浅色、深色及跟随系统主题切换。
+- **完整信息架构**：首页分页、文章详情、独立关于页（`/about`）、碎念时间轴（`/memos`）、按年归档、标签汇总与筛选、系列目录与上一篇/下一篇导航。
+- **代码与富媒体**：内置 37+ 常见编程语言的服务端语法高亮、一键复制代码、文章目录（TOC）滚动联动、封面图、在线视频白名单嵌入与碎念图片灯箱。
+- **发现与 SEO**：客户端即时搜索（`/search` + `/search-index.json`）、RSS 订阅（`/rss.xml`）、Sitemap（`/sitemap.xml`）、Canonical URL、Open Graph、JSON-LD 结构化数据与限时草稿预览链接。
 
-- React + Hono 管理后台，支持草稿、发布与归档状态
-- 可选的独立碎念管理页，支持纯文本、正文 `#标签`、图片、视频预览、草稿/发布、置顶、编辑与即时删除
-- 草稿自动保存；已发布文章修改后需显式点击“更新”才会公开
-- 专注写作、实时预览、版本快照、恢复历史与并发版本冲突提示
-- 标签、系列分组与排序、站点导航、社交链接、主题色、碎念介绍和 SEO 设置
-- 批量发布、转为草稿、归档与删除；破坏性操作带确认或版本校验
+### 写作后台（`apps/cms`）
+
+- **专注写作**：支持草稿自动保存、专注全屏模式、按需服务端预览；已发布文章的本地修改需显式点击“更新”才会同步公开。
+- **版本与并发控制**：自动与手动版本快照（每篇保留最近 30 条）、历史版本恢复，以及基于版本号的乐观锁冲突检测。
+- **内容组织**：文章批量发布/转草稿/归档/删除、系列分组与拖拽排序、站点信息/导航/社交链接/主题色/SEO 与功能开关配置。
+- **碎念管理（可选启用）**：支持纯文本发布、正文 `#标签` 自动解析、最多 9 张图片附件、在线视频链接、精确或模糊地理位置（基于 OpenStreetMap）、置顶与状态切换。
 
 ### 媒体素材库
 
-- 图片上传至 R2，元数据保存在 D1，可设置替代文本，并用于文章正文或碎念附件
-- 在线视频只保存标题与规范化外链，不下载、不上传到 R2
-- 支持 YouTube、Bilibili、Vimeo，以及 HTTPS `.mp4` / `.webm` 直链
-- 媒体库支持图片/视频筛选、搜索与预览；编辑器提供桌面侧栏和移动端抽屉
-- 视频链接由服务端白名单解析并重建播放器地址，无法识别的地址安全降级
+- **图片存储**：支持 JPEG、PNG、WebP、AVIF 上传至 Cloudflare R2（单文件上限 10 MB），元数据存入 D1，删除前自动校验站点图标、文章及碎念引用关系。
+- **在线视频**：仅登记标题与规范化外链，不占用 R2 空间；支持 YouTube、Bilibili、Vimeo 以及 HTTPS `.mp4` / `.webm` 直链。
 
-### 安全与自动化
+### 性能与安全
 
-- Cloudflare Access 保护后台；Worker 再次校验 Access JWT 的签名、issuer 与 AUD
-- 浏览器写操作额外校验 Same-Origin
-- Blog Worker 通过 RPC Service Binding 调用 CMS 内容服务
-- 内置无状态 Streamable HTTP MCP，可供 Codex 等客户端搜索、读取和管理文章
-- D1 保存文章、版本与碎念，R2 只保存图片，媒体通过公开 Blog Worker 输出
+- **身份与访问控制**：管理后台与 `/mcp` 均由 Cloudflare Access 保护，Worker 端基于缓存的 JWKS 再次校验 Access JWT 签名、Issuer 与 Audience；浏览器写操作强制校验 Same-Origin。
+- **内容安全**：Markdown 经 `unified` / `rehype-sanitize` 严格清理后再进行代码高亮与输出，拦截危险 HTML 与任意 `iframe` 注入。
+- **边缘缓存与数据库优化**：公开页面与 `/media/*` 接入 Cloudflare Cache API，媒体代理支持 `HEAD` 与 `If-None-Match`（`304`）；标签统计与筛选在 SQL 层完成，标签写入批量化消除 N+1 往返。
 
-## 架构
+---
+
+## 系统架构
 
 ```mermaid
 flowchart LR
-  Reader["读者浏览器"] --> Blog["Blog Worker<br/>Astro SSR"]
+  Reader["读者浏览器"] --> EdgeCache["Cloudflare Edge Cache"] --> Blog["Blog Worker<br/>Astro SSR"]
   Author["作者浏览器"] --> Access["Cloudflare Access"] --> CMS["CMS Worker<br/>React + Hono"]
   MCP["MCP 客户端"] --> Access
-  Blog -->|Service Binding RPC| CMS
-  CMS --> D1[(D1)]
-  CMS --> R2[(R2 图片)]
-  Blog -->|公开媒体代理| R2
+  Blog -->|Service Binding| CMS
+  CMS --> D1[(Cloudflare D1)]
+  CMS --> R2[(Cloudflare R2)]
+  Blog -->|公开媒体代理| CMS
 ```
 
-| 部分 | 技术 |
+| 模块 | 技术栈 |
 | --- | --- |
-| 公开站点 | Astro、Cloudflare Workers |
-| 管理后台 | React、React Router、Vite、Hono |
-| 数据与媒体 | Cloudflare D1、R2 |
-| 内容处理 | TypeScript、Zod、Unified / Remark / Rehype |
-| 身份验证 | Cloudflare Access、JWT |
-| 自动化接口 | MCP SDK、Cloudflare Agents |
-| 工程化 | pnpm workspace、Vitest、Wrangler |
+| 公开前台 | Astro、TypeScript、Cloudflare Workers |
+| 管理后台 | React、React Router、Vite、Hono、dnd-kit |
+| 数据与存储 | Cloudflare D1（SQLite）、Cloudflare R2 |
+| 内容处理 | Unified、Remark / Rehype、rehype-sanitize、rehype-highlight、Zod |
+| 身份与安全 | Cloudflare Access、Zero Trust Service Tokens、JOSE (JWT/JWKS) |
+| 自动化接口 | Model Context Protocol SDK、Cloudflare Agents |
+| 工程工具链 | pnpm Workspace、Vitest、Wrangler |
+
+---
 
 ## 项目结构
 
 ```text
 .
 ├── apps/
-│   ├── blog/                 # Astro SSR 公开站点
-│   └── cms/                  # React 管理界面与 Hono Worker
+│   ├── blog/                 # Astro SSR 公开博客 Worker
+│   └── cms/                  # React 管理后台与 Hono / MCP / ContentService Worker
 ├── packages/
-│   ├── contracts/            # 共享类型、Zod 契约、媒体 URL 规范化
-│   └── markdown/             # Markdown 渲染、清理、摘要与阅读时长
-├── migrations/               # D1 增量迁移
-├── scripts/                  # 本地/远程演示数据脚本
-└── docs/                     # Access 与 MCP 的专项配置文档
+│   ├── contracts/            # 共享 TypeScript 类型、Zod 契约与媒体/Slug 规范化
+│   └── markdown/             # Markdown 渲染、安全清理、语法高亮、摘要与阅读时长
+├── migrations/               # D1 增量数据库迁移（0001 - 0010）
+├── scripts/                  # 本地/远程演示数据初始化脚本
+└── docs/                     # Access、MCP 与后台使用文档
 ```
+
+---
 
 ## 本地开发
 
 ### 环境要求
 
 - Node.js `^20.19.0` 或 `>=22.12.0`
-- pnpm `11.15.1`（仓库已通过 `packageManager` 固定）
-- 本地开发不要求真实 Cloudflare 账号
+- pnpm `11.15.1`（已通过 `packageManager` 锁定）
+- 本地运行完全基于 Wrangler 本地模拟，无需提前绑定线上 Cloudflare 账号
 
-### 启动
+### 快速启动
 
 ```bash
 git clone <your-repository-url>
@@ -104,82 +110,73 @@ corepack enable
 pnpm install
 pnpm types
 pnpm db:migrate:local
-pnpm db:seed:demo:local # 可选，写入演示文章
+pnpm db:seed:demo:local # 可选：写入示例文章
 pnpm dev
 ```
 
-本地服务地址：
+启动后默认访问地址：
 
-- 管理后台：<http://localhost:5173>
-- CMS Worker：<http://localhost:8787>
-- Blog：<http://localhost:4321>
+| 服务 | 本地地址 | 说明 |
+| --- | --- | --- |
+| 管理后台（Vite） | <http://localhost:5173> | React 前端，API 自动代理至 CMS Worker |
+| CMS Worker | <http://localhost:8787> | 后台 API、媒体接口、`/mcp` 与本地 D1/R2 |
+| 博客前台（Astro） | <http://localhost:4321> | 公开博客页面与 `/media/*` 代理 |
 
-Wrangler 会把本地 D1 和 R2 数据保存在 `apps/cms/.wrangler/state`，该目录不会提交到 Git。开发脚本只在 `ENVIRONMENT=development` 且请求来自 `localhost` 时启用本地身份；远程环境不会绕过 Access。
+> 本地 D1 与 R2 状态保存在 `apps/cms/.wrangler/state`（已加入 `.gitignore`）。仅在 `ENVIRONMENT=development` 且来自 `localhost` 的请求会使用本地开发身份，线上环境始终强制执行 Cloudflare Access 鉴权。
 
-三个服务会由根目录的 `pnpm dev` 并行启动。也可以分别运行：
-
-```bash
-pnpm dev:cms
-pnpm dev:admin
-pnpm dev:blog
-```
-
-### 检查与测试
+### 质量检查与测试
 
 ```bash
-pnpm typecheck # TypeScript 与 Astro 检查
-pnpm test      # 单元与回归测试
-pnpm build     # CMS 与 Blog 生产构建
-pnpm check     # 依次执行以上全部检查
+pnpm typecheck # 全仓 TypeScript 与 Astro 类型检查
+pnpm test      # 运行全部单元与回归测试
+pnpm build     # 构建 CMS 与 Blog 生产产物
+pnpm check     # 依次执行 typecheck、test 与 build
 ```
 
-测试覆盖共享契约、文章版本与状态变更、碎念输入/附件/删除、MCP 工具、媒体操作、视频 URL 规范化、安全 Markdown 渲染和光标插入逻辑。
+---
 
 ## 部署到 Cloudflare
 
-### 1. 准备账号与配置
-
-登录 Cloudflare：
+### 1. 登录并配置 Worker
 
 ```bash
 pnpm exec wrangler login
 ```
 
-在部署前检查并按需修改：
+部署前确认以下配置文件中的服务名、资源名与环境变量：
 
-- `apps/cms/wrangler.jsonc` 中的 Worker、D1、R2 名称和环境变量
-- `apps/blog/wrangler.jsonc` 中的 Worker 名称及指向 CMS 的 Service Binding
-- 两个配置中的 Service Binding 服务名必须一致
+- `apps/cms/wrangler.jsonc`：CMS Worker 名称、D1（`cf-blog-db`）、R2（`cf-blog-media`）及环境变量
+- `apps/blog/wrangler.jsonc`：Blog Worker 名称及指向 CMS 的 Service Binding（`services[].service` 必须与 CMS Worker 名称一致）
 
-CMS 环境变量：
+CMS 环境变量说明：
 
-| 变量 | 用途 | 示例 |
+| 变量名 | 说明 | 示例 |
 | --- | --- | --- |
-| `ENVIRONMENT` | 运行环境；线上保持 `production` | `production` |
-| `ACCESS_TEAM_DOMAIN` | Zero Trust team domain，含 `https://` | `https://team.cloudflareaccess.com` |
-| `ACCESS_AUD` | CMS Access Application 的 Audience Tag | `your-audience-tag` |
-| `BLOG_URL` | 公开博客根地址，用于生成预览链接 | `https://blog.example.com` |
-| `MEDIA_BASE_URL` | 公开图片地址前缀 | `https://blog.example.com/media` |
+| `ENVIRONMENT` | 运行环境标识，线上保持 `production` | `production` |
+| `ACCESS_TEAM_DOMAIN` | Cloudflare Zero Trust Team Domain（含 `https://`） | `https://team.cloudflareaccess.com` |
+| `ACCESS_AUD` | 保护 CMS 的 Access Application Audience Tag | `your-audience-tag` |
+| `BLOG_URL` | 公开博客根地址，用于生成预览链接与外链头 | `https://blog.example.com` |
+| `MEDIA_BASE_URL` | 公开媒体访问地址前缀 | `https://blog.example.com/media` |
 
-这些配置值本身不是密码。Access Service Token 等敏感值不要写入 `wrangler.jsonc`、`.dev.vars` 示例、提交记录或日志；需要 Worker secret 时使用 `wrangler secret put`。
+> 仓库中的 `apps/cms/wrangler.jsonc` 默认保留占位符以便公开托管代码。不要将 Access Service Token 等敏感凭证提交到仓库；如需注入敏感值，请使用 `wrangler secret put`。
 
-### 2. 准备 R2 与 D1
+### 2. 创建存储并执行数据库迁移
 
-默认配置使用名为 `cf-blog-media` 的 R2 bucket。首次部署前创建它；如果修改了 `bucket_name`，命令也要使用相同名称：
+创建 R2 存储桶（若修改了 `bucket_name`，请同步替换名称）：
 
 ```bash
 pnpm exec wrangler r2 bucket create cf-blog-media
 ```
 
-D1 binding 未保存账号专属 ID。当前 Wrangler 会在执行远程迁移时自动配置缺失的 D1 资源，然后按顺序应用 `migrations/`：
+应用远程 D1 增量迁移（首次执行时 Wrangler 会自动创建缺失的 D1 数据库并按序执行 `migrations/` 下的 SQL）：
 
 ```bash
 pnpm db:migrate:remote
 ```
 
-如果团队不使用自动配置，也可以先手动创建 D1，再把 `database_id` 写入 CMS 的 Wrangler 配置。
+### 3. 按顺序部署服务
 
-### 3. 部署两个 Worker
+部署时必须**先执行迁移、再部署 CMS，最后部署依赖 CMS Service Binding 的 Blog**：
 
 ```bash
 pnpm check
@@ -188,57 +185,57 @@ pnpm --filter @cf-blog/cms deploy
 pnpm --filter @cf-blog/blog deploy
 ```
 
-顺序很重要：先检查，再迁移数据库，再发布 CMS，最后发布依赖 CMS Service Binding 的 Blog。配置完成后可直接使用同等顺序的快捷命令：
+上述步骤已封装为根目录快捷命令：
 
 ```bash
 pnpm deploy
 ```
 
-升级已有站点时同样必须先执行远程迁移。本版本的碎念表、附件关系、功能开关和公开页介绍分别由 `0005` 至 `0008` migration 增量创建；迁移不会因关闭碎念功能而删除已有内容。
+> **线上环境变量保护提示**：如果你在 Cloudflare Dashboard 中维护 `cf-blog-cms` 的真实环境变量而仓库中的 `apps/cms/wrangler.jsonc` 保留占位符，请勿直接覆盖线上 `vars`——发布 CMS 时应移除临时配置中的 `vars` 字段并附加 `--keep-vars`，以完整保留线上现有变量。
 
-首次发布后：
+### 4. 配置访问控制与自定义域名
 
-1. 为 CMS 的 `workers.dev` 或自定义管理域名创建 Cloudflare Access Application。
-2. 复制 team domain 与 AUD，回填 CMS 配置。
-3. 将 `BLOG_URL` 和 `MEDIA_BASE_URL` 改为真实公开地址。
-4. 运行 `pnpm types`，再次执行 `pnpm deploy`。
-5. 验证无痕窗口先进入 Access 登录，而公开博客、RSS 和 `/media/*` 不会跳转到登录页。
+推荐为前后台绑定独立域名：
 
-完整步骤见 [Cloudflare Access 配置](docs/cloudflare-access.md)。Cloudflare 的 [Wrangler 配置文档](https://developers.cloudflare.com/workers/wrangler/configuration/) 与 [D1 migration 文档](https://developers.cloudflare.com/d1/reference/migrations/) 可用于确认资源和迁移行为。
+- `blog.example.com` → `cf-blog-web`（公开访问）
+- `admin.example.com` → `cf-blog-cms`（接入 Cloudflare Access 保护）
 
-### 4. 正式域名与收口
+完成自定义域名与 Access 验证后，可将两个 `wrangler.jsonc` 中的 `workers_dev` 与 `preview_urls` 设为 `false`，收口临时访问入口。详细步骤参见 [Cloudflare Access 配置指南](docs/cloudflare-access.md)。
 
-建议使用两个域名：
+---
 
-- `blog.example.com` → Blog Worker
-- `admin.example.com` → CMS Worker，并由 Access 保护
+## MCP 集成
 
-正式域名验证完成后，可将两个 `wrangler.jsonc` 的 `workers_dev` 与 `preview_urls` 改为 `false`，避免继续暴露临时地址。修改绑定、变量或兼容性日期后运行 `pnpm types`，让生成的 Worker 类型与配置保持一致。
+CMS Worker 在 `/mcp` 提供无状态 Streamable HTTP MCP 接口，支持外部 AI 工具或写作客户端安全管理博客文章：
 
-## MCP 接入
+- **只读工具**：`search_posts`、`get_post`
+- **写入工具**：`create_draft`、`update_post`、`change_post_status`、`delete_post`
 
-CMS Worker 在 `/mcp` 提供文章管理工具，并复用同一套 Access 鉴权、D1 服务和版本冲突控制。建议为自动化客户端创建独立的 Cloudflare Access Service Token；不要复用浏览器身份或将 Token 提交到仓库。
+所有调用均复用 Cloudflare Access Service Token 鉴权、乐观锁版本校验及删除标题二次确认。完整接入与密钥轮换流程参见 [Codex MCP 接入与运维指南](docs/codex-mcp.md)。
 
-配置示例、工具边界与凭证轮换见 [Codex MCP 接入与运维](docs/codex-mcp.md)。
-
-日常写作、媒体管理、分组、站点设置与本地调试流程见 [后端（CMS）功能使用指南](docs/backend-usage.md)。
+---
 
 ## 常用命令
 
-| 命令 | 作用 |
+| 命令 | 说明 |
 | --- | --- |
-| `pnpm dev` | 并行启动 CMS Worker、管理界面和 Blog |
-| `pnpm types` | 根据 Wrangler 配置生成 Worker 类型 |
-| `pnpm db:migrate:local` | 应用本地 D1 migration |
-| `pnpm db:migrate:remote` | 应用远程 D1 migration |
-| `pnpm db:seed:demo:local` | 幂等写入本地演示文章 |
-| `pnpm db:seed:demo` | 幂等写入远程演示文章 |
-| `pnpm check` | 类型检查、测试与生产构建 |
-| `pnpm deploy` | 检查、迁移、部署 CMS、部署 Blog |
+| `pnpm dev` | 并行启动 CMS Worker、管理后台和博客前台 |
+| `pnpm dev:cms` / `pnpm dev:admin` / `pnpm dev:blog` | 单独启动对应服务 |
+| `pnpm types` | 根据 Wrangler 配置重新生成 Worker 类型声明 |
+| `pnpm db:migrate:local` / `pnpm db:migrate:remote` | 应用本地或远程 D1 迁移 |
+| `pnpm db:seed:demo:local` / `pnpm db:seed:demo` | 幂等写入本地或远程演示文章 |
+| `pnpm check` | 运行全部类型检查、测试与生产构建 |
+| `pnpm deploy` | 依次执行检查、远程迁移、CMS 与 Blog 部署 |
 
-## 参与贡献
+---
 
-欢迎提交问题和改进。开始前请阅读 [CONTRIBUTING.md](CONTRIBUTING.md)；安全问题请按 [SECURITY.md](SECURITY.md) 私下报告。
+## 相关文档
+
+- [后端（CMS）功能使用指南](docs/backend-usage.md)
+- [Cloudflare Access 配置指南](docs/cloudflare-access.md)
+- [Codex MCP 接入与运维指南](docs/codex-mcp.md)
+- [贡献指南](CONTRIBUTING.md)
+- [安全策略](SECURITY.md)
 
 ## License
 

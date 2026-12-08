@@ -4,11 +4,10 @@ import BaseLayout from "@/layouts/BaseLayout.astro";
 import { cms } from "@/lib/cms";
 
 const tag = decodeURIComponent(Astro.params.tag ?? "");
-const [site, allPosts] = await Promise.all([
+const [site, posts] = await Promise.all([
   cms.site(),
-  cms.archive()
+  tag ? cms.postsByTag(tag) : Promise.resolve([])
 ]);
-const posts = allPosts.filter((post) => post.tags.includes(tag));
 ---
 
 <BaseLayout site={site} title={`标签：${tag}`}>

@@ -10,6 +10,17 @@ type AppContext = {
   };
 };
 
+const jwksByIssuer = new Map<string, ReturnType<typeof createRemoteJWKSet>>();
+
+function getAccessJwks(issuer: string): ReturnType<typeof createRemoteJWKSet> {
+  let jwks = jwksByIssuer.get(issuer);
+  if (!jwks) {
+    jwks = createRemoteJWKSet(new URL(`${issuer}/cdn-cgi/access/certs`));
+    jwksByIssuer.set(issuer, jwks);
+  }
+  return jwks;
+}
+
 function isLocalRequest(url: URL): boolean {
   return url.hostname === "localhost" || url.hostname === "127.0.0.1";
 }
@@ -29,7 +40,7 @@ export const requireAccess: MiddlewareHandler<AppContext> = async (c, next) => {
 
   try {
     const issuer = c.env.ACCESS_TEAM_DOMAIN.replace(/\/+$/, "");
-    const jwks = createRemoteJWKSet(new URL(`${issuer}/cdn-cgi/access/certs`));
+    const jwks = getAccessJwks(issuer);
     const result = await jwtVerify(token, jwks, {
       issuer,
       audience: c.env.ACCESS_AUD

@@ -13,7 +13,8 @@ import type {
   PostStatus,
   PostSummary,
   SeriesNavigation,
-  SiteSettings
+  SiteSettings,
+  TagSummary
 } from "@cf-blog/contracts";
 import {
   ABOUT_PAGE_SLUG,
@@ -24,6 +25,7 @@ import {
 } from "@cf-blog/contracts";
 import { renderMarkdown } from "@cf-blog/markdown";
 import { AppError, nowIso } from "./http";
+import { assertPublishablePost } from "./post-validation";
 
 interface SiteRow {
   title: string;
@@ -261,10 +263,26 @@ function mapRevision(row: RevisionRow): PostRevision {
   };
 }
 
+const SITE_SETTINGS_CACHE_TTL_MS = 30_000;
+const siteSettingsCache = new WeakMap<
+  D1Database,
+  Map<string, { value: SiteSettings; expiresAt: number }>
+>();
+
+export function invalidateSiteSettingsCache(db: D1Database): void {
+  siteSettingsCache.delete(db);
+}
+
 export async function getSiteSettings(
   db: D1Database,
   mediaBaseUrl: string
 ): Promise<SiteSettings> {
+  const now = Date.now();
+  const cached = siteSettingsCache.get(db)?.get(mediaBaseUrl);
+  if (cached && cached.expiresAt > now) {
+    return cached.value;
+  }
+
   const row = await db
     .prepare(
       `SELECT
@@ -278,7 +296,17 @@ export async function getSiteSettings(
   if (!row) {
     throw new AppError(503, "SITE_NOT_INITIALIZED", "站点尚未初始化");
   }
-  return mapSite(row, mediaBaseUrl);
+  const settings = mapSite(row, mediaBaseUrl);
+  let byBaseUrl = siteSettingsCache.get(db);
+  if (!byBaseUrl) {
+    byBaseUrl = new Map();
+    siteSettingsCache.set(db, byBaseUrl);
+  }
+  byBaseUrl.set(mediaBaseUrl, {
+    value: settings,
+    expiresAt: now + SITE_SETTINGS_CACHE_TTL_MS
+  });
+  return settings;
 }
 
 export async function listPosts(
@@ -286,6 +314,7 @@ export async function listPosts(
   options: {
     status?: PostStatus;
     query?: string;
+    tag?: string;
     groupId?: string;
     ungrouped?: boolean;
     excludeStandalonePages?: boolean;
@@ -304,6 +333,18 @@ export async function listPosts(
     const query = `%${options.query}%`;
     values.push(query, query);
   }
+  if (options.tag) {
+    filters.push(
+      `EXISTS (
+        SELECT 1
+        FROM post_tags pt_filter
+        JOIN tags t_filter ON t_filter.id = pt_filter.tag_id
+        WHERE pt_filter.post_id = p.id
+          AND t_filter.name = ? COLLATE NOCASE
+      )`
+    );
+    values.push(options.tag);
+  }
   if (options.groupId) {
     filters.push("p.group_id = ?");
     values.push(options.groupId);
@@ -317,7 +358,9 @@ export async function listPosts(
   const where = filters.length > 0 ? `WHERE ${filters.join(" AND ")}` : "";
   const order = options.groupId
     ? "p.group_position ASC, p.published_at ASC, p.id ASC"
-    : "COALESCE(p.published_at, p.updated_at) DESC, p.id DESC";
+    : options.status === "published"
+      ? "p.published_at DESC, p.id DESC"
+      : "COALESCE(p.published_at, p.updated_at) DESC, p.id DESC";
   values.push(Math.min(options.limit ?? 200, 500), options.offset ?? 0);
   const result = await db
     .prepare(
@@ -337,6 +380,24 @@ export async function listPosts(
     .bind(...values)
     .all<PostSummaryRow>();
   return result.results.map(mapSummary);
+}
+
+export async function listPublicTags(db: D1Database): Promise<TagSummary[]> {
+  const result = await db
+    .prepare(
+      `SELECT t.name, COUNT(p.id) AS count
+       FROM tags t
+       JOIN post_tags pt ON pt.tag_id = t.id
+       JOIN posts p ON p.id = pt.post_id
+       WHERE p.status = 'published'
+         AND p.slug != ? COLLATE NOCASE
+       GROUP BY t.id
+       HAVING COUNT(p.id) > 0
+       ORDER BY t.name COLLATE NOCASE ASC`
+    )
+    .bind(ABOUT_PAGE_SLUG)
+    .all<TagSummary>();
+  return result.results;
 }
 
 export async function listGroups(
@@ -705,18 +766,29 @@ export async function getPublishedPostBySlug(
   return row ? mapPost(row) : null;
 }
 
+function needsSyntaxHighlightUpgrade(post: PostDetail): boolean {
+  return (
+    post.contentHtml.includes('<code class="language-') &&
+    !post.contentHtml.includes("hljs")
+  );
+}
+
 export async function getPublicPostBySlug(
   db: D1Database,
   slug: string
 ): Promise<PublicPostDetail | null> {
   const post = await getPublishedPostBySlug(db, slug);
   if (!post) return null;
-  const [seriesNavigation, postNavigation] = await Promise.all([
+  const [seriesNavigation, postNavigation, rendered] = await Promise.all([
     getSeriesNavigation(db, post),
-    getPostNavigation(db, post)
+    getPostNavigation(db, post),
+    needsSyntaxHighlightUpgrade(post)
+      ? renderMarkdown(post.contentMarkdown)
+      : Promise.resolve(null)
   ]);
   return {
     ...post,
+    ...(rendered ? { contentHtml: rendered.html } : {}),
     seriesNavigation,
     postNavigation
   };
@@ -756,6 +828,9 @@ async function getPostNavigation(
   db: D1Database,
   post: PostDetail
 ): Promise<PostNavigation> {
+  const orderColumn = post.publishedAt
+    ? "published_at"
+    : "COALESCE(published_at, updated_at)";
   const publishedOrderAt = post.publishedAt ?? post.updatedAt;
   const adjacentPost = (comparison: "<" | ">") => {
     const order = comparison === "<" ? "DESC" : "ASC";
@@ -764,8 +839,8 @@ async function getPostNavigation(
         `SELECT slug, title FROM posts
          WHERE status = 'published'
            AND slug != ? COLLATE NOCASE
-           AND (COALESCE(published_at, updated_at), id) ${comparison} (?, ?)
-         ORDER BY COALESCE(published_at, updated_at) ${order}, id ${order}
+           AND (${orderColumn}, id) ${comparison} (?, ?)
+         ORDER BY ${orderColumn} ${order}, id ${order}
          LIMIT 1`
       )
       .bind(ABOUT_PAGE_SLUG, publishedOrderAt, post.id);
@@ -857,35 +932,97 @@ export async function deleteGroup(
   await db.batch(statements);
 }
 
+export async function resolveTagIds(
+  db: D1Database,
+  tagNames: string[]
+): Promise<string[]> {
+  const normalized: string[] = [];
+  const seenNames = new Set<string>();
+  for (const raw of tagNames) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLocaleLowerCase();
+    if (seenNames.has(key)) continue;
+    seenNames.add(key);
+    normalized.push(trimmed);
+  }
+  if (normalized.length === 0) return [];
+
+  const placeholders = normalized.map(() => "?").join(", ");
+  const existing = await db
+    .prepare(
+      `SELECT id, name FROM tags WHERE name COLLATE NOCASE IN (${placeholders})`
+    )
+    .bind(...normalized)
+    .all<{ id: string; name: string }>();
+  const idByName = new Map(
+    existing.results.map((row) => [row.name.toLocaleLowerCase(), row.id])
+  );
+
+  const missing = normalized.filter(
+    (name) => !idByName.has(name.toLocaleLowerCase())
+  );
+  if (missing.length > 0) {
+    const pending = missing.map((name) => {
+      const id = crypto.randomUUID();
+      return {
+        id,
+        name,
+        baseSlug: slugify(name) || `tag-${id.slice(0, 8)}`
+      };
+    });
+    const uniqueBaseSlugs = [
+      ...new Set(pending.map((item) => item.baseSlug.toLocaleLowerCase()))
+    ];
+    const slugPlaceholders = uniqueBaseSlugs.map(() => "?").join(", ");
+    const collisions = await db
+      .prepare(
+        `SELECT slug FROM tags WHERE slug COLLATE NOCASE IN (${slugPlaceholders})`
+      )
+      .bind(...uniqueBaseSlugs)
+      .all<{ slug: string }>();
+    const usedSlugs = new Set(
+      collisions.results.map((row) => row.slug.toLocaleLowerCase())
+    );
+
+    const insertStatements = pending.map((item) => {
+      const candidateKey = item.baseSlug.toLocaleLowerCase();
+      const tagSlug = usedSlugs.has(candidateKey)
+        ? `${item.baseSlug}-${item.id.slice(0, 6)}`
+        : item.baseSlug;
+      usedSlugs.add(tagSlug.toLocaleLowerCase());
+      return db
+        .prepare("INSERT OR IGNORE INTO tags (id, name, slug) VALUES (?, ?, ?)")
+        .bind(item.id, item.name, tagSlug);
+    });
+    await db.batch(insertStatements);
+
+    const missingPlaceholders = missing.map(() => "?").join(", ");
+    const resolved = await db
+      .prepare(
+        `SELECT id, name FROM tags WHERE name COLLATE NOCASE IN (${missingPlaceholders})`
+      )
+      .bind(...missing)
+      .all<{ id: string; name: string }>();
+    for (const row of resolved.results) {
+      idByName.set(row.name.toLocaleLowerCase(), row.id);
+    }
+    for (const name of missing) {
+      if (!idByName.has(name.toLocaleLowerCase())) {
+        throw new AppError(409, "TAG_CONFLICT", `无法创建标签“${name}”`);
+      }
+    }
+  }
+
+  return normalized.map((name) => idByName.get(name.toLocaleLowerCase())!);
+}
+
 export async function syncTags(
   db: D1Database,
   postId: string,
   tagNames: string[]
 ): Promise<void> {
-  const normalized = [...new Set(tagNames.map((tag) => tag.trim()).filter(Boolean))];
-  const tagIds: string[] = [];
-  for (const name of normalized) {
-    const existing = await db
-      .prepare("SELECT id FROM tags WHERE name = ? COLLATE NOCASE")
-      .bind(name)
-      .first<{ id: string }>();
-    if (existing) {
-      tagIds.push(existing.id);
-      continue;
-    }
-    const id = crypto.randomUUID();
-    const baseSlug = slugify(name) || `tag-${id.slice(0, 8)}`;
-    const slugCollision = await db
-      .prepare("SELECT id FROM tags WHERE slug = ? COLLATE NOCASE")
-      .bind(baseSlug)
-      .first<{ id: string }>();
-    const tagSlug = slugCollision ? `${baseSlug}-${id.slice(0, 6)}` : baseSlug;
-    await db
-      .prepare("INSERT INTO tags (id, name, slug) VALUES (?, ?, ?)")
-      .bind(id, name, tagSlug)
-      .run();
-    tagIds.push(id);
-  }
+  const tagIds = await resolveTagIds(db, tagNames);
 
   const statements = [
     db.prepare("DELETE FROM post_tags WHERE post_id = ?").bind(postId),
@@ -950,10 +1087,12 @@ export async function applyPostBulkAction(
   input: PostBulkAction
 ): Promise<PostBulkActionResult> {
   const placeholders = input.postIds.map(() => "?").join(", ");
+  const needsContent = input.action === "publish" || input.action === "draft";
   const result = await db
     .prepare(
       `SELECT
-        id, slug, title, excerpt, content_markdown AS contentMarkdown,
+        id, slug, title, excerpt,
+        ${needsContent ? "content_markdown" : "''"} AS contentMarkdown,
         status, version, group_id
        FROM posts
        WHERE id IN (${placeholders})`
@@ -976,22 +1115,7 @@ export async function applyPostBulkAction(
 
   if (input.action === "publish") {
     for (const post of affectedPosts) {
-      if (!post.title.trim() || !post.contentMarkdown.trim()) {
-        throw new AppError(
-          422,
-          "POST_INCOMPLETE",
-          `《${post.title || "未命名文章"}》的标题和正文不能为空`,
-          { postId: post.id }
-        );
-      }
-      if (/!\[\s*\]\([^)]+\)/.test(post.contentMarkdown)) {
-        throw new AppError(
-          422,
-          "IMAGE_ALT_REQUIRED",
-          `《${post.title}》的正文图片缺少替代文本`,
-          { postId: post.id }
-        );
-      }
+      assertPublishablePost(post, { includePostContext: true });
     }
   }
 

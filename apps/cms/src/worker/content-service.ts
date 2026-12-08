@@ -7,7 +7,8 @@ import {
   getPublicPostBySlug,
   getSiteSettings,
   listGroups,
-  listPosts
+  listPosts,
+  listPublicTags
 } from "./db";
 import { sha256Hex } from "./http";
 import { serveMedia } from "./media";
@@ -50,17 +51,29 @@ export class ContentService extends WorkerEntrypoint<Env> {
 
     if (url.pathname === "/posts" || url.pathname === "/archive") {
       const archive = url.pathname === "/archive";
-      const maxLimit = archive ? 500 : 100;
-      const limit = integerParam(url, "limit", archive ? 500 : 20, 1, maxLimit);
+      const tag = !archive ? url.searchParams.get("tag")?.trim() || undefined : undefined;
+      const maxLimit = archive || tag ? 500 : 100;
+      const limit = integerParam(
+        url,
+        "limit",
+        archive || tag ? 500 : 20,
+        1,
+        maxLimit
+      );
       const offset = archive ? 0 : integerParam(url, "offset", 0, 0);
       return json(
         await listPosts(this.env.DB, {
           status: "published",
+          ...(tag ? { tag } : {}),
           excludeStandalonePages: true,
           limit,
           offset
         })
       );
+    }
+
+    if (url.pathname === "/tags") {
+      return json(await listPublicTags(this.env.DB));
     }
 
     if (url.pathname === "/memos" || url.pathname === "/memo-page") {
@@ -124,7 +137,11 @@ export class ContentService extends WorkerEntrypoint<Env> {
     }
 
     if (url.pathname.startsWith("/media/")) {
-      return serveMedia(this.env.MEDIA, url.pathname.slice("/media/".length));
+      return serveMedia(
+        this.env.MEDIA,
+        url.pathname.slice("/media/".length),
+        request
+      );
     }
 
     const postMatch = url.pathname.match(/^\/posts\/([^/]+)$/);

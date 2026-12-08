@@ -8,10 +8,9 @@ import type {
 } from "@cf-blog/contracts";
 import {
   extractMemoTags,
-  normalizeVideoSource,
-  slugify
+  normalizeVideoSource
 } from "@cf-blog/contracts";
-import { mediaUrl } from "./db";
+import { mediaUrl, resolveTagIds } from "./db";
 import { AppError, nowIso } from "./http";
 
 interface MemoRow {
@@ -169,22 +168,30 @@ async function hydrateMemos(
         .all<MemoImageRow>()
     ]);
     for (const tag of tags.results) {
-      tagMap.set(tag.memo_id, [...(tagMap.get(tag.memo_id) ?? []), tag.name]);
+      const list = tagMap.get(tag.memo_id);
+      if (list) {
+        list.push(tag.name);
+      } else {
+        tagMap.set(tag.memo_id, [tag.name]);
+      }
     }
     for (const image of images.results) {
-      imageMap.set(image.memo_id, [
-        ...(imageMap.get(image.memo_id) ?? []),
-        {
-          id: image.id,
-          url: mediaUrl(mediaBaseUrl, image.object_key),
-          filename: image.filename,
-          mimeType: image.mime_type,
-          bytes: image.bytes,
-          alt: image.alt,
-          width: image.width,
-          height: image.height
-        }
-      ]);
+      const mapped: MemoImage = {
+        id: image.id,
+        url: mediaUrl(mediaBaseUrl, image.object_key),
+        filename: image.filename,
+        mimeType: image.mime_type,
+        bytes: image.bytes,
+        alt: image.alt,
+        width: image.width,
+        height: image.height
+      };
+      const list = imageMap.get(image.memo_id);
+      if (list) {
+        list.push(mapped);
+      } else {
+        imageMap.set(image.memo_id, [mapped]);
+      }
     }
   }
 
@@ -272,44 +279,6 @@ async function requireMemo(
   return memo;
 }
 
-async function resolveTagIds(
-  db: D1Database,
-  tagNames: string[]
-): Promise<string[]> {
-  const tagIds: string[] = [];
-  for (const name of tagNames) {
-    const existing = await db
-      .prepare("SELECT id FROM tags WHERE name = ? COLLATE NOCASE")
-      .bind(name)
-      .first<{ id: string }>();
-    if (existing) {
-      tagIds.push(existing.id);
-      continue;
-    }
-
-    const id = crypto.randomUUID();
-    const baseSlug = slugify(name) || `tag-${id.slice(0, 8)}`;
-    const collision = await db
-      .prepare("SELECT id FROM tags WHERE slug = ? COLLATE NOCASE")
-      .bind(baseSlug)
-      .first<{ id: string }>();
-    const tagSlug = collision ? `${baseSlug}-${id.slice(0, 6)}` : baseSlug;
-    await db
-      .prepare("INSERT OR IGNORE INTO tags (id, name, slug) VALUES (?, ?, ?)")
-      .bind(id, name, tagSlug)
-      .run();
-    const resolved = await db
-      .prepare("SELECT id FROM tags WHERE name = ? COLLATE NOCASE")
-      .bind(name)
-      .first<{ id: string }>();
-    if (!resolved) {
-      throw new AppError(409, "TAG_CONFLICT", `无法创建标签“${name}”`);
-    }
-    tagIds.push(resolved.id);
-  }
-  return tagIds;
-}
-
 async function assertImagesExist(
   db: D1Database,
   imageIds: string[]
@@ -332,8 +301,10 @@ export async function createMemo(
   const id = crypto.randomUUID();
   const timestamp = nowIso();
   const publishedAt = input.status === "published" ? timestamp : null;
-  const tagIds = await resolveTagIds(db, extractMemoTags(input.content));
-  await assertImagesExist(db, input.imageIds);
+  const [tagIds] = await Promise.all([
+    resolveTagIds(db, extractMemoTags(input.content)),
+    assertImagesExist(db, input.imageIds)
+  ]);
   const videoUrls = normalizeVideoUrls(input.videoUrls);
   const location = input.location;
 
@@ -392,8 +363,10 @@ export async function updateMemo(
     });
   }
 
-  const tagIds = await resolveTagIds(db, extractMemoTags(input.content));
-  await assertImagesExist(db, input.imageIds);
+  const [tagIds] = await Promise.all([
+    resolveTagIds(db, extractMemoTags(input.content)),
+    assertImagesExist(db, input.imageIds)
+  ]);
   const videoUrls = normalizeVideoUrls(input.videoUrls);
   const location = input.location;
   const timestamp = nowIso();

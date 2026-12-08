@@ -1,6 +1,7 @@
 import { normalizeVideoSource } from "@cf-blog/contracts";
 import type { Element, ElementContent, Root, RootContent } from "hast";
 import rehypeAutolinkHeadings from "rehype-autolink-headings";
+import rehypeHighlight from "rehype-highlight";
 import rehypeSanitize, { defaultSchema, type Options } from "rehype-sanitize";
 import rehypeSlug from "rehype-slug";
 import rehypeStringify from "rehype-stringify";
@@ -143,6 +144,25 @@ const rehypeVideoEmbeds: Plugin<[], Root> = () => (tree) => {
   walk(tree);
 };
 
+const markdownProcessor = unified()
+  .use(remarkParse)
+  .use(remarkGfm)
+  .use(remarkRehype)
+  .use(demoteHeadingOne)
+  .use(rehypeSlug)
+  .use(rehypeVideoEmbeds)
+  .use(rehypeSanitize, schema)
+  .use(rehypeHighlight, {
+    detect: false,
+    aliases: { json: ["jsonc"] }
+  })
+  .use(rehypeAutolinkHeadings, {
+    behavior: "wrap",
+    properties: { className: ["heading-anchor"] }
+  })
+  .use(rehypeStringify)
+  .freeze();
+
 export interface RenderedMarkdown {
   html: string;
   plainText: string;
@@ -151,20 +171,7 @@ export interface RenderedMarkdown {
 }
 
 export async function renderMarkdown(markdown: string): Promise<RenderedMarkdown> {
-  const file = await unified()
-    .use(remarkParse)
-    .use(remarkGfm)
-    .use(remarkRehype)
-    .use(demoteHeadingOne)
-    .use(rehypeSlug)
-    .use(rehypeVideoEmbeds)
-    .use(rehypeSanitize, schema)
-    .use(rehypeAutolinkHeadings, {
-      behavior: "wrap",
-      properties: { className: ["heading-anchor"] }
-    })
-    .use(rehypeStringify)
-    .process(markdown);
+  const file = await markdownProcessor.process(markdown);
 
   const plainText = markdownToPlainText(markdown);
   return {

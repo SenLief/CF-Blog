@@ -211,6 +211,23 @@ describe("stateless blog MCP", () => {
     ).toMatchObject({ readOnlyHint: false, destructiveHint: true });
   });
 
+  it("emits portable tool input schemas without \\u regex escapes", async () => {
+    const client = await connectClient();
+    const result = await client.listTools();
+
+    for (const tool of result.tools) {
+      expect(JSON.stringify(tool.inputSchema)).not.toContain("\\u");
+    }
+
+    const getPostSlugSchema = (
+      result.tools.find((tool) => tool.name === "get_post")?.inputSchema
+        .properties as Record<string, { pattern?: string }>
+    ).slug;
+    expect(getPostSlugSchema?.pattern).toBe(
+      "^[a-z0-9\u4e00-\u9fff]+(?:-[a-z0-9\u4e00-\u9fff]+)*$"
+    );
+  });
+
   it("validates mutually exclusive post locators", async () => {
     const client = await connectClient();
 

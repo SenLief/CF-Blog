@@ -6,7 +6,8 @@ import type {
   PublicPostDetail,
   PostSummary,
   SearchEntry,
-  SiteSettings
+  SiteSettings,
+  TagSummary
 } from "@cf-blog/contracts";
 import { env } from "cloudflare:workers";
 
@@ -29,6 +30,23 @@ async function json<T>(path: string): Promise<T> {
   return readJson<T>(await call(path), path);
 }
 
+async function redirectableJson<T>(
+  path: string
+): Promise<{ data: T | null; redirectTo: string | null }> {
+  const response = await call(path);
+  if (response.status === 308) {
+    const body = (await response.json()) as { redirectTo: string };
+    return { data: null, redirectTo: body.redirectTo };
+  }
+  if (response.status === 404) {
+    return { data: null, redirectTo: null };
+  }
+  return {
+    data: await readJson<T>(response, path),
+    redirectTo: null
+  };
+}
+
 export const cms = {
   site: () => json<SiteSettings>("/site"),
   async memoPage(limit: number, offset: number, tag?: string): Promise<PublicMemoPage | null> {
@@ -43,29 +61,21 @@ export const cms = {
   },
   posts: (limit = 20, offset = 0) =>
     json<PostSummary[]>(`/posts?limit=${limit}&offset=${offset}`),
+  postsByTag: (tag: string, limit = 500) => {
+    const params = new URLSearchParams({ tag, limit: String(limit) });
+    return json<PostSummary[]>(`/posts?${params}`);
+  },
+  tags: () => json<TagSummary[]>("/tags"),
   groups: () => json<GroupSummary[]>("/groups"),
   async group(
     slug: string,
     limit = 20,
     offset = 0
   ): Promise<{ group: GroupDetail | null; redirectTo: string | null }> {
-    const response = await call(
+    const { data, redirectTo } = await redirectableJson<GroupDetail>(
       `/groups/${encodeURIComponent(slug)}?limit=${limit}&offset=${offset}`
     );
-    if (response.status === 308) {
-      const body = (await response.json()) as { redirectTo: string };
-      return { group: null, redirectTo: body.redirectTo };
-    }
-    if (response.status === 404) {
-      return { group: null, redirectTo: null };
-    }
-    if (!response.ok) {
-      throw new Error(`CMS request failed: ${response.status}`);
-    }
-    return {
-      group: (await response.json()) as GroupDetail,
-      redirectTo: null
-    };
+    return { group: data, redirectTo };
   },
   archive: (limit?: number) =>
     json<PostSummary[]>(limit === undefined ? "/archive" : `/archive?limit=${limit}`),
@@ -75,20 +85,9 @@ export const cms = {
   async post(
     slug: string
   ): Promise<{ post: PublicPostDetail | null; redirectTo: string | null }> {
-    const response = await call(`/posts/${encodeURIComponent(slug)}`);
-    if (response.status === 308) {
-      const body = (await response.json()) as { redirectTo: string };
-      return { post: null, redirectTo: body.redirectTo };
-    }
-    if (response.status === 404) {
-      return { post: null, redirectTo: null };
-    }
-    if (!response.ok) {
-      throw new Error(`CMS request failed: ${response.status}`);
-    }
-    return {
-      post: (await response.json()) as PublicPostDetail,
-      redirectTo: null
-    };
+    const { data, redirectTo } = await redirectableJson<PublicPostDetail>(
+      `/posts/${encodeURIComponent(slug)}`
+    );
+    return { post: data, redirectTo };
   }
 };

@@ -11,14 +11,16 @@ import {
 import { MemoAttachments } from "../components/memo/MemoMedia";
 import { api } from "../api";
 
+const memoDateFormatter = new Intl.DateTimeFormat("zh-CN", {
+  year: "numeric",
+  month: "short",
+  day: "numeric",
+  hour: "2-digit",
+  minute: "2-digit"
+});
+
 function formatMemoDate(value: string): string {
-  return new Intl.DateTimeFormat("zh-CN", {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit"
-  }).format(new Date(value));
+  return memoDateFormatter.format(new Date(value));
 }
 
 function closeActionMenu(event: React.MouseEvent<HTMLButtonElement>) {

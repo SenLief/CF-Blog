@@ -66,4 +66,27 @@ describe("renderMarkdown", () => {
     expect(unsupported.html).not.toContain("<iframe");
     expect(rawIframe.html).not.toContain("<iframe");
   });
+
+  it("produces deterministic heading ids across repeated renders", async () => {
+    const first = await renderMarkdown("## 重复标题");
+    const second = await renderMarkdown("## 重复标题");
+
+    expect(first.html).toContain('id="user-content-重复标题"');
+    expect(second.html).toBe(first.html);
+  });
+
+  it("highlights fenced code blocks with declared languages safely", async () => {
+    const ts = await renderMarkdown(
+      '```ts\nconst greeting = "<script>alert(1)</script>";\n```'
+    );
+    const jsonc = await renderMarkdown('```jsonc\n{"name": "cf-blog"}\n```');
+    const unknown = await renderMarkdown("```unknownlang\nplain text\n```");
+
+    expect(ts.html).toContain("hljs");
+    expect(ts.html).toContain("hljs-keyword");
+    expect(ts.html).toContain("hljs-string");
+    expect(ts.html).not.toContain("<script>");
+    expect(jsonc.html).toContain("hljs-attr");
+    expect(unknown.html).toContain("plain text");
+  });
 });

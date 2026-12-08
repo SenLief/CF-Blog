@@ -23,6 +23,7 @@ import {
   getGroupDetailById,
   getPostById,
   getSiteSettings,
+  invalidateSiteSettingsCache,
   listGroups,
   listMedia,
   listPosts,
@@ -106,7 +107,7 @@ app.get("/health", (c) =>
 );
 
 app.get("/media/*", async (c) => {
-  return serveMedia(c.env.MEDIA, c.req.path.slice("/media/".length));
+  return serveMedia(c.env.MEDIA, c.req.path.slice("/media/".length), c.req.raw);
 });
 
 app.use("/mcp", requireAccess);
@@ -124,20 +125,22 @@ app.use("/api/*", requireAccess);
 app.use("/api/*", requireSameOrigin);
 
 app.get("/api/overview", async (c) => {
-  const counts = await c.env.DB.prepare(
-    `SELECT
-      COUNT(*) AS total,
-      SUM(status = 'draft') AS drafts,
-      SUM(status = 'published') AS published,
-      SUM(status = 'archived') AS archived
-     FROM posts`
-  ).first<{
-    total: number;
-    drafts: number;
-    published: number;
-    archived: number;
-  }>();
-  const recent = await listPosts(c.env.DB, { limit: 6 });
+  const [counts, recent] = await Promise.all([
+    c.env.DB.prepare(
+      `SELECT
+        COUNT(*) AS total,
+        SUM(status = 'draft') AS drafts,
+        SUM(status = 'published') AS published,
+        SUM(status = 'archived') AS archived
+       FROM posts`
+    ).first<{
+      total: number;
+      drafts: number;
+      published: number;
+      archived: number;
+    }>(),
+    listPosts(c.env.DB, { limit: 6 })
+  ]);
   return c.json({
     counts: counts ?? { total: 0, drafts: 0, published: 0, archived: 0 },
     recent
@@ -161,6 +164,7 @@ app.put(
     )
       .bind(enableMemos ? 1 : 0, nowIso())
       .run();
+    invalidateSiteSettingsCache(c.env.DB);
     c.header("Cache-Control", "private, no-store");
     return c.json(
       await getSiteSettings(c.env.DB, c.env.MEDIA_BASE_URL)
@@ -217,6 +221,7 @@ app.put(
         updatedAt
       )
       .run();
+    invalidateSiteSettingsCache(c.env.DB);
     c.header("Cache-Control", "private, no-store");
     return c.json(
       await getSiteSettings(c.env.DB, c.env.MEDIA_BASE_URL)
@@ -655,11 +660,25 @@ app.delete("/api/media/:id", async (c) => {
       .run();
     return c.body(null, 204);
   }
-  const selectedAsFavicon = await c.env.DB.prepare(
-    "SELECT id FROM site_settings WHERE id = 1 AND favicon_media_id = ?"
-  )
-    .bind(mediaId)
-    .first<{ id: number }>();
+  const [selectedAsFavicon, referenced, memoReference] = await Promise.all([
+    c.env.DB.prepare(
+      "SELECT id FROM site_settings WHERE id = 1 AND favicon_media_id = ?"
+    )
+      .bind(mediaId)
+      .first<{ id: number }>(),
+    c.env.DB.prepare(
+      `SELECT id FROM posts
+       WHERE cover_url LIKE ? OR content_markdown LIKE ?
+       LIMIT 1`
+    )
+      .bind(`%${item.object_key}%`, `%${item.object_key}%`)
+      .first<{ id: string }>(),
+    c.env.DB.prepare(
+      "SELECT memo_id FROM memo_images WHERE media_id = ? LIMIT 1"
+    )
+      .bind(mediaId)
+      .first<{ memo_id: string }>()
+  ]);
   if (selectedAsFavicon) {
     throw new AppError(
       409,
@@ -667,21 +686,9 @@ app.delete("/api/media/:id", async (c) => {
       "该图片正在作为网站图标使用，请先在设置中移除"
     );
   }
-  const referenced = await c.env.DB.prepare(
-    `SELECT id FROM posts
-     WHERE cover_url LIKE ? OR content_markdown LIKE ?
-     LIMIT 1`
-  )
-    .bind(`%${item.object_key}%`, `%${item.object_key}%`)
-    .first<{ id: string }>();
   if (referenced) {
     throw new AppError(409, "MEDIA_IN_USE", "该图片仍被文章引用");
   }
-  const memoReference = await c.env.DB.prepare(
-    "SELECT memo_id FROM memo_images WHERE media_id = ? LIMIT 1"
-  )
-    .bind(mediaId)
-    .first<{ memo_id: string }>();
   if (memoReference) {
     throw new AppError(409, "MEDIA_IN_USE", "该图片仍被碎念引用");
   }

@@ -12,6 +12,7 @@ import {
   syncTags
 } from "./db";
 import { AppError, nowIso } from "./http";
+import { assertPublishablePost } from "./post-validation";
 
 export interface CreateDraftInput {
   title?: string;
@@ -249,16 +250,7 @@ export async function changePostStatus(
   if (post.status === targetStatus) return post;
 
   if (action === "publish") {
-    if (!post.title.trim() || !post.contentMarkdown.trim()) {
-      throw new AppError(422, "POST_INCOMPLETE", "标题和正文不能为空");
-    }
-    if (/!\[\s*\]\([^)]+\)/.test(post.contentMarkdown)) {
-      throw new AppError(
-        422,
-        "IMAGE_ALT_REQUIRED",
-        "所有正文图片都需要替代文本"
-      );
-    }
+    assertPublishablePost(post);
     await createRevision(db, post, "publish");
   } else if (action === "unpublish") {
     await createRevision(db, post, "unpublish");

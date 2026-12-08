@@ -96,8 +96,41 @@ function PreviewSurface({
   );
 }
 
-function signature(input: Omit<PostInput, "version">): string {
-  return JSON.stringify(input);
+type EditablePostContent = Omit<PostInput, "version">;
+
+function toEditableContent(input: PostInput): EditablePostContent {
+  return {
+    title: input.title,
+    slug: input.slug,
+    excerpt: input.excerpt,
+    contentMarkdown: input.contentMarkdown,
+    coverUrl: input.coverUrl,
+    tags: input.tags,
+    groupId: input.groupId
+  };
+}
+
+function sameEditableContent(
+  left: EditablePostContent | null,
+  right: EditablePostContent | null
+): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  if (
+    left.title !== right.title ||
+    left.slug !== right.slug ||
+    left.excerpt !== right.excerpt ||
+    left.contentMarkdown !== right.contentMarkdown ||
+    left.coverUrl !== right.coverUrl ||
+    left.groupId !== right.groupId ||
+    left.tags.length !== right.tags.length
+  ) {
+    return false;
+  }
+  for (let index = 0; index < left.tags.length; index += 1) {
+    if (left.tags[index] !== right.tags[index]) return false;
+  }
+  return true;
 }
 
 function toInput(post: PostDetail): PostInput {
@@ -125,6 +158,8 @@ export function EditorPage() {
   const [revisionsOpen, setRevisionsOpen] = useState(false);
   const [revisions, setRevisions] = useState<PostRevision[]>([]);
   const [groups, setGroups] = useState<GroupSummary[]>([]);
+  const [groupsLoaded, setGroupsLoaded] = useState(false);
+  const [groupsLoading, setGroupsLoading] = useState(false);
   const [viewMode, setViewMode] = useState<EditorView>("write");
   const [focusMode, setFocusMode] = useState(false);
   const [focusPreviewOpen, setFocusPreviewOpen] = useState(false);
@@ -135,24 +170,40 @@ export function EditorPage() {
   const [mediaError, setMediaError] = useState("");
   const [mediaPreviewItem, setMediaPreviewItem] = useState<VideoMediaItem | null>(null);
   const [deleting, setDeleting] = useState(false);
-  const lastSaved = useRef("");
-  const lastObservedSignature = useRef("");
+  const lastSavedContent = useRef<EditablePostContent | null>(null);
+  const lastObservedContent = useRef<EditablePostContent | null>(null);
+  const lastRenderedMarkdown = useRef<string | null>(null);
   const formRef = useRef<PostInput | null>(null);
   const editorTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const focusTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   formRef.current = form;
 
   const load = useCallback(async () => {
-    const [loaded, availableGroups] = await Promise.all([
-      api.getPost(id),
-      api.listGroups()
-    ]);
+    const loaded = await api.getPost(id);
     setPost(loaded);
-    setGroups(availableGroups);
+    if (loaded.group) {
+      setGroups((current) =>
+        current.some((item) => item.id === loaded.group!.id)
+          ? current
+          : [
+              ...current,
+              {
+                ...loaded.group!,
+                description: "",
+                sortOrder: 0,
+                postCount: 0,
+                createdAt: "",
+                updatedAt: ""
+              }
+            ]
+      );
+    }
     const input = toInput(loaded);
+    const editable = toEditableContent(input);
+    lastSavedContent.current = editable;
+    lastObservedContent.current = editable;
+    lastRenderedMarkdown.current = loaded.contentMarkdown;
     setForm(input);
-    const { version: _version, ...content } = input;
-    lastSaved.current = signature(content);
     setPreviewHtml(loaded.contentHtml);
   }, [id]);
 
@@ -162,30 +213,31 @@ export function EditorPage() {
     );
   }, [load]);
 
-  const currentSignature = useMemo(() => {
-    if (!form) return "";
-    const { version: _version, ...content } = form;
-    return signature(content);
-  }, [form]);
+  const hasPendingChanges = useMemo(
+    () =>
+      form !== null &&
+      !sameEditableContent(lastSavedContent.current, toEditableContent(form)),
+    [form]
+  );
 
   useEffect(() => {
-    if (!currentSignature) return;
+    if (!form) return;
+    const current = toEditableContent(form);
     const contentChanged =
-      lastObservedSignature.current &&
-      lastObservedSignature.current !== currentSignature;
-    lastObservedSignature.current = currentSignature;
+      lastObservedContent.current !== null &&
+      !sameEditableContent(lastObservedContent.current, current);
+    lastObservedContent.current = current;
     if (contentChanged && saveState !== "conflict") {
       setSaveState("idle");
       setMessage("");
     }
-  }, [currentSignature, saveState]);
+  }, [form, saveState]);
 
   const saveCurrent = useCallback(async (): Promise<PostDetail | null> => {
     const input = formRef.current;
     if (!input) return null;
-    const { version: _version, ...content } = input;
-    const inputSignature = signature(content);
-    if (inputSignature === lastSaved.current) return post;
+    const content = toEditableContent(input);
+    if (sameEditableContent(lastSavedContent.current, content)) return post;
 
     const validation = postInputSchema.safeParse(input);
     if (!validation.success) {
@@ -204,7 +256,14 @@ export function EditorPage() {
     setSaveState("saving");
     try {
       const saved = await api.savePost(id, input);
-      lastSaved.current = inputSignature;
+      const savedContent: EditablePostContent = {
+        ...content,
+        excerpt: content.excerpt || saved.excerpt
+      };
+      lastSavedContent.current = savedContent;
+      lastObservedContent.current = savedContent;
+      lastRenderedMarkdown.current = saved.contentMarkdown;
+      setPreviewHtml(saved.contentHtml);
       setPost(saved);
       setForm((current) =>
         current
@@ -235,39 +294,51 @@ export function EditorPage() {
       deleting ||
       !form ||
       post?.status === "published" ||
-      !currentSignature ||
-      currentSignature === lastSaved.current
+      !hasPendingChanges
     ) {
       return;
     }
     const timer = window.setTimeout(() => void saveCurrent(), 1500);
     return () => window.clearTimeout(timer);
-  }, [currentSignature, deleting, form, post?.status, saveCurrent]);
+  }, [deleting, form, hasPendingChanges, post?.status, saveCurrent]);
+
+  const previewVisible = focusMode ? focusPreviewOpen : viewMode === "preview";
 
   useEffect(() => {
-    if (!form) return;
+    if (!form || !previewVisible) return;
+    const markdown = form.contentMarkdown;
+    if (lastRenderedMarkdown.current === markdown) return;
+
+    const controller = new AbortController();
+    const delay = focusMode ? 350 : 0;
     const timer = window.setTimeout(() => {
       void api
-        .render(form.contentMarkdown)
+        .render(markdown, controller.signal)
         .then((rendered) => {
+          if (controller.signal.aborted) return;
+          lastRenderedMarkdown.current = markdown;
           setPreviewHtml(rendered.html);
         })
-        .catch((reason: unknown) =>
-          setMessage(reason instanceof Error ? reason.message : "预览渲染失败")
-        );
-    }, 350);
-    return () => window.clearTimeout(timer);
-  }, [form?.contentMarkdown]);
+        .catch((reason: unknown) => {
+          if (controller.signal.aborted) return;
+          setMessage(reason instanceof Error ? reason.message : "预览渲染失败");
+        });
+    }, delay);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [focusMode, form?.contentMarkdown, previewVisible]);
 
   useEffect(() => {
     const onBeforeUnload = (event: BeforeUnloadEvent) => {
-      if (currentSignature !== lastSaved.current) {
+      if (hasPendingChanges) {
         event.preventDefault();
       }
     };
     window.addEventListener("beforeunload", onBeforeUnload);
     return () => window.removeEventListener("beforeunload", onBeforeUnload);
-  }, [currentSignature]);
+  }, [hasPendingChanges]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -288,6 +359,30 @@ export function EditorPage() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [focusMode, mediaOpen, mediaPreviewItem, metadataOpen, revisionsOpen]);
+
+  useEffect(() => {
+    if (
+      !metadataOpen ||
+      groupsLoaded ||
+      groupsLoading ||
+      post?.status !== "published" ||
+      !form ||
+      isStandalonePageSlug(form.slug)
+    ) {
+      return;
+    }
+    setGroupsLoading(true);
+    void api
+      .listGroups()
+      .then((availableGroups) => {
+        setGroups(availableGroups);
+        setGroupsLoaded(true);
+      })
+      .catch((reason: unknown) => {
+        setMessage(reason instanceof Error ? reason.message : "分组列表加载失败");
+      })
+      .finally(() => setGroupsLoading(false));
+  }, [form, groupsLoaded, groupsLoading, metadataOpen, post?.status]);
 
   useEffect(() => {
     if (!mediaOpen || mediaLoaded || mediaLoading) return;
@@ -340,24 +435,22 @@ export function EditorPage() {
   }, [focusMode]);
 
   const runAction = async (action: "publish" | "archive" | "save-version") => {
-    if (
-      post?.status === "published" &&
-      currentSignature !== lastSaved.current
-    ) {
+    if (post?.status === "published" && hasPendingChanges) {
       setMessage("存在待更新内容，请先点击“更新”后再执行此操作。");
       return;
     }
     const saved = await saveCurrent();
-    if (!saved && currentSignature !== lastSaved.current) return;
+    if (!saved && hasPendingChanges) return;
     try {
       const expectedVersion = saved?.version ?? post?.version;
       if (expectedVersion === undefined) return;
       const updated = await api.postAction(id, action, expectedVersion);
       setPost(updated);
       const input = toInput(updated);
+      const editable = toEditableContent(input);
+      lastSavedContent.current = editable;
+      lastObservedContent.current = editable;
       setForm(input);
-      const { version: _version, ...content } = input;
-      lastSaved.current = signature(content);
       setMessage(
         action === "publish"
           ? "文章已发布，边缘缓存将在约 60 秒内更新。"
@@ -407,7 +500,9 @@ export function EditorPage() {
     setMessage("");
     try {
       await api.deletePost(id);
-      lastSaved.current = currentSignature;
+      if (formRef.current) {
+        lastSavedContent.current = toEditableContent(formRef.current);
+      }
       navigate("/posts", { replace: true });
     } catch (reason) {
       setMessage(reason instanceof Error ? reason.message : "删除失败");
@@ -419,7 +514,6 @@ export function EditorPage() {
     return <div className="center-screen"><span className="spinner" />载入稿纸…</div>;
   }
 
-  const hasPendingChanges = currentSignature !== lastSaved.current;
   const saveStateText =
     saveState === "saving"
       ? post.status === "published"
@@ -805,9 +899,11 @@ export function EditorPage() {
                   const restored = await api.restoreRevision(id, revision.id);
                   setPost(restored);
                   const input = toInput(restored);
+                  const editable = toEditableContent(input);
+                  lastSavedContent.current = editable;
+                  lastObservedContent.current = editable;
+                  lastRenderedMarkdown.current = restored.contentMarkdown;
                   setForm(input);
-                  const { version: _version, ...content } = input;
-                  lastSaved.current = signature(content);
                   setPreviewHtml(restored.contentHtml);
                   setRevisionsOpen(false);
                 }}

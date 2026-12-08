@@ -10,11 +10,13 @@ export function StatusBadge({ status }: { status: PostStatus }) {
   return <span className={`badge ${status}`}>{statusLabels[status]}</span>;
 }
 
+const postDateFormatter = new Intl.DateTimeFormat("zh-CN", {
+  year: "numeric",
+  month: "short",
+  day: "numeric"
+});
+
 export function formatDate(value: string | null): string {
   if (!value) return "—";
-  return new Intl.DateTimeFormat("zh-CN", {
-    year: "numeric",
-    month: "short",
-    day: "numeric"
-  }).format(new Date(value));
+  return postDateFormatter.format(new Date(value));
 }

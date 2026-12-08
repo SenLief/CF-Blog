@@ -1,0 +1,36 @@
+---
+interface Props {
+  page: number;
+  hasPreviousPage: boolean;
+  hasNextPage: boolean;
+  previousHref: string;
+  nextHref: string;
+  ariaLabel: string;
+  className?: string;
+}
+
+const {
+  page,
+  hasPreviousPage,
+  hasNextPage,
+  previousHref,
+  nextHref,
+  ariaLabel,
+  className
+} = Astro.props;
+---
+
+{(hasPreviousPage || hasNextPage) && (
+  <nav
+    class:list={["pagination", className]}
+    aria-label={ariaLabel}
+  >
+    <div class="pagination-side">
+      {hasPreviousPage && <a href={previousHref} rel="prev">← 上一页</a>}
+    </div>
+    <span aria-current="page">第 {page} 页</span>
+    <div class="pagination-side pagination-next">
+      {hasNextPage && <a href={nextHref} rel="next">下一页 →</a>}
+    </div>
+  </nav>
+)}

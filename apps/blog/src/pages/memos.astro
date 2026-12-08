@@ -1,19 +1,21 @@
 ---
+import Pagination from "@/components/Pagination.astro";
 import BaseLayout from "@/layouts/BaseLayout.astro";
 import { cms } from "@/lib/cms";
+import { formatDateTime } from "@/lib/format";
+import { parsePageParam } from "@/lib/pagination";
 import {
   PUBLIC_MEMOS_PATH,
   memoTextWithoutTags,
-  openStreetMapLocationUrl
+  openStreetMapLocationUrl,
+  videoProviderLabel
 } from "@cf-blog/contracts";
 
 const PAGE_SIZE = 20;
 const MEMO_TAG_PATTERN = /^[\p{L}\p{N}_-]{1,40}$/u;
-const pageParam = Astro.url.searchParams.get("page");
 const tagParam = Astro.url.searchParams.get("tag");
 const tag = tagParam ?? "";
-const page = pageParam === null ? 1 : Number(pageParam);
-const offset = (page - 1) * PAGE_SIZE;
+const parsedPage = parsePageParam(Astro.url.searchParams.get("page"), PAGE_SIZE);
 
 function memoHref(targetPage = 1): string {
   const params = new URLSearchParams();
@@ -23,19 +25,13 @@ function memoHref(targetPage = 1): string {
   return query ? `${PUBLIC_MEMOS_PATH}?${query}` : PUBLIC_MEMOS_PATH;
 }
 
-if (
-  (tagParam !== null && !MEMO_TAG_PATTERN.test(tagParam)) ||
-  (pageParam !== null && !/^[1-9]\d*$/.test(pageParam)) ||
-  !Number.isSafeInteger(page) ||
-  !Number.isSafeInteger(offset) ||
-  page < 1 ||
-  pageParam === "1"
-) {
+if ((tagParam !== null && !MEMO_TAG_PATTERN.test(tagParam)) || !parsedPage.valid) {
   return Astro.redirect(
     tagParam !== null && MEMO_TAG_PATTERN.test(tagParam) ? memoHref() : PUBLIC_MEMOS_PATH,
     302
   );
 }
+const { page, offset } = parsedPage;
 
 const memoPage = await cms.memoPage(PAGE_SIZE + 1, offset, tag || undefined);
 if (!memoPage) {
@@ -57,31 +53,10 @@ const author = site.authorName.trim() || site.title;
 const authorMark = Array.from(author.trim())[0] ?? "M";
 
 function formatMemoDate(value: string): string {
-  const options: Intl.DateTimeFormatOptions = {
-    year: "numeric",
-    month: "long",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit"
-  };
-  try {
-    return new Intl.DateTimeFormat(site.locale, {
-      ...options,
-      timeZone: site.timezone
-    }).format(new Date(value));
-  } catch {
-    return new Intl.DateTimeFormat(site.locale, options).format(new Date(value));
-  }
+  return formatDateTime(value, site.locale, site.timezone);
 }
 
-function providerLabel(provider: string): string {
-  return {
-    youtube: "YouTube",
-    bilibili: "Bilibili",
-    vimeo: "Vimeo",
-    direct: "视频"
-  }[provider] ?? "视频";
-}
+const providerLabel = (provider: string) => videoProviderLabel(provider, "视频");
 ---
 
 <BaseLayout
@@ -214,17 +189,15 @@ function providerLabel(provider: string): string {
       )}
     </div>
 
-    {(hasPreviousPage || hasNextPage) && (
-      <nav class="pagination memo-pagination" aria-label="碎念分页">
-        <div class="pagination-side">
-          {hasPreviousPage && <a href={previousPageHref} rel="prev">← 上一页</a>}
-        </div>
-        <span aria-current="page">第 {page} 页</span>
-        <div class="pagination-side pagination-next">
-          {hasNextPage && <a href={nextPageHref} rel="next">下一页 →</a>}
-        </div>
-      </nav>
-    )}
+    <Pagination
+      ariaLabel="碎念分页"
+      className="memo-pagination"
+      hasNextPage={hasNextPage}
+      hasPreviousPage={hasPreviousPage}
+      nextHref={nextPageHref}
+      page={page}
+      previousHref={previousPageHref}
+    />
   </section>
 
   {hasMemoImages && (

@@ -2,14 +2,13 @@
 import BaseLayout from "@/layouts/BaseLayout.astro";
 import { cms } from "@/lib/cms";
 
-const [site, posts] = await Promise.all([
+const [site, tags] = await Promise.all([
   cms.site(),
-  cms.archive()
+  cms.tags()
 ]);
-const counts = new Map<string, number>();
-for (const post of posts) {
-  for (const tag of post.tags) counts.set(tag, (counts.get(tag) ?? 0) + 1);
-}
+const sortedTags = [...tags].sort((left, right) =>
+  left.name.localeCompare(right.name, site.locale)
+);
 ---
 
 <BaseLayout site={site} title="标签">
@@ -18,9 +17,9 @@ for (const post of posts) {
     <h1>标签</h1>
   </header>
   <div class="tag-cloud">
-    {[...counts.entries()].sort(([a], [b]) => a.localeCompare(b, site.locale)).map(([tag, count]) => (
-      <a href={`/tags/${encodeURIComponent(tag)}`}>
-        <span>{tag}</span>
+    {sortedTags.map(({ name, count }) => (
+      <a href={`/tags/${encodeURIComponent(name)}`}>
+        <span>{name}</span>
         <small>{count}</small>
       </a>
     ))}

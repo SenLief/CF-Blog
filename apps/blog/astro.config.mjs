@@ -12,7 +12,7 @@ export default defineConfig({
       exclude: ["zod"]
     },
     build: {
-      sourcemap: true
+      sourcemap: false
     }
   }
 });

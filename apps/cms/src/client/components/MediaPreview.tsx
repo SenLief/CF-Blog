@@ -1,4 +1,5 @@
 import type { VideoMediaItem } from "@cf-blog/contracts";
+import { videoProviderLabel } from "@cf-blog/contracts";
 import { useEffect } from "react";
 
 export function VideoPlayer({ item }: { item: VideoMediaItem }) {
@@ -74,8 +75,5 @@ export function MediaPreviewDialog({
 }
 
 export function providerLabel(provider: VideoMediaItem["provider"]): string {
-  if (provider === "youtube") return "YouTube";
-  if (provider === "bilibili") return "Bilibili";
-  if (provider === "vimeo") return "Vimeo";
-  return "视频直链";
+  return videoProviderLabel(provider, "视频直链");
 }

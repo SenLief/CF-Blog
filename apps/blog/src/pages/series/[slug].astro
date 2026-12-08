@@ -1,22 +1,17 @@
 ---
+import Pagination from "@/components/Pagination.astro";
 import BaseLayout from "@/layouts/BaseLayout.astro";
 import { cms } from "@/lib/cms";
 import { formatDate } from "@/lib/format";
+import { parsePageParam } from "@/lib/pagination";
 
 const PAGE_SIZE = 20;
 const slug = Astro.params.slug ?? "";
-const pageParam = Astro.url.searchParams.get("page");
-const page = pageParam === null ? 1 : Number(pageParam);
-const offset = (page - 1) * PAGE_SIZE;
-if (
-  (pageParam !== null && !/^[1-9]\d*$/.test(pageParam)) ||
-  !Number.isSafeInteger(page) ||
-  !Number.isSafeInteger(offset) ||
-  page < 1 ||
-  pageParam === "1"
-) {
+const parsedPage = parsePageParam(Astro.url.searchParams.get("page"), PAGE_SIZE);
+if (!parsedPage.valid) {
   return Astro.redirect(`/series/${encodeURIComponent(slug)}`, 302);
 }
+const { page, offset } = parsedPage;
 
 const [site, result] = await Promise.all([
   cms.site(),
@@ -84,17 +79,15 @@ const nextPageHref =
           </li>
         ))}
       </ol>
-      {(hasPreviousPage || hasNextPage) && (
-        <nav class="pagination series-pagination" aria-label="系列文章分页">
-          <div class="pagination-side">
-            {hasPreviousPage && <a href={previousPageHref} rel="prev">← 上一页</a>}
-          </div>
-          <span aria-current="page">第 {page} 页</span>
-          <div class="pagination-side pagination-next">
-            {hasNextPage && <a href={nextPageHref} rel="next">下一页 →</a>}
-          </div>
-        </nav>
-      )}
+      <Pagination
+        ariaLabel="系列文章分页"
+        className="series-pagination"
+        hasNextPage={hasNextPage}
+        hasPreviousPage={hasPreviousPage}
+        nextHref={nextPageHref}
+        page={page}
+        previousHref={previousPageHref}
+      />
     </div>
   ) : (
     <div class="not-found">
