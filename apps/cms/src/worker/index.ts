@@ -49,6 +49,7 @@ import {
   createMemo,
   deleteMemo,
   listMemos,
+  requireMemosEnabled,
   updateMemo
 } from "./memo-service";
 import {
@@ -74,15 +75,6 @@ const allowedMediaTypes = new Map([
   ["image/webp", "webp"],
   ["image/avif", "avif"]
 ]);
-
-async function requireMemosEnabled(db: D1Database): Promise<void> {
-  const settings = await db.prepare(
-    "SELECT enable_memos FROM site_settings WHERE id = 1"
-  ).first<{ enable_memos: number }>();
-  if (settings?.enable_memos !== 1) {
-    throw new AppError(404, "MEMOS_DISABLED", "碎念功能未启用");
-  }
-}
 
 app.use("*", async (c, next) => {
   const requestId = c.req.header("Cf-Ray") ?? crypto.randomUUID();

@@ -53,7 +53,9 @@ export CF_BLOG_ACCESS_CLIENT_SECRET='...'
 
 ## 3. 工具与边界
 
-当前 MCP 提供六个文章工具：
+当前 MCP 提供六个文章工具与四个碎念工具：
+
+文章工具：
 
 - `search_posts`：按关键词和状态搜索摘要。
 - `get_post`：按 UUID 或 slug 读取完整 Markdown、状态和版本。
@@ -62,7 +64,14 @@ export CF_BLOG_ACCESS_CLIENT_SECRET='...'
 - `change_post_status`：发布、转为草稿或归档。
 - `delete_post`：确认标题后删除文章。
 
-媒体、系列排序、站点设置和版本恢复仍通过网页后台操作。
+碎念工具（需在站点设置中开启碎念功能）：
+
+- `list_memos`：按关键词、标签和状态查询碎念列表。
+- `create_memo`：发布碎念（默认 `published`，也可传 `status: "draft"` 保存草稿），正文支持 `#标签`、视频链接与可选位置。
+- `update_memo`：按 `expectedVersion` 局部更新碎念正文、状态、置顶、附件或位置。
+- `delete_memo`：按 `expectedVersion` 永久删除碎念（保留媒体库原图）。
+
+媒体上传、系列排序、站点设置和版本恢复仍通过网页后台操作。
 
 安全约束：
 

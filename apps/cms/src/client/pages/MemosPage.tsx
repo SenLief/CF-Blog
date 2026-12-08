@@ -4,6 +4,7 @@ import {
   openStreetMapLocationUrl
 } from "@cf-blog/contracts";
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import {
   MemoComposer,
   type MemoComposerValue
@@ -174,6 +175,13 @@ export function MemosPage() {
             <h1>碎念</h1>
             <p>快速记录，稍后再整理。</p>
           </div>
+          <Link
+            className="button ghost small"
+            title="打开适合手机主屏幕 PWA 的极简发布页"
+            to="/memos/quick"
+          >
+            快捷发布页
+          </Link>
         </header>
 
         <MemoComposer

@@ -200,6 +200,15 @@ async function hydrateMemos(
   );
 }
 
+export async function requireMemosEnabled(db: D1Database): Promise<void> {
+  const settings = await db
+    .prepare("SELECT enable_memos FROM site_settings WHERE id = 1")
+    .first<{ enable_memos: number }>();
+  if (settings?.enable_memos !== 1) {
+    throw new AppError(404, "MEMOS_DISABLED", "碎念功能未启用");
+  }
+}
+
 export async function listMemos(
   db: D1Database,
   mediaBaseUrl: string,

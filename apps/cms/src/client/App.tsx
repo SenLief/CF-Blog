@@ -23,6 +23,13 @@ function lazyPage<TModule>(
 
 const router = createBrowserRouter([
   {
+    path: "/memos/quick",
+    element: lazyPage(
+      () => import("./pages/QuickMemoPage"),
+      (m) => m.QuickMemoPage
+    )
+  },
+  {
     path: "/",
     element: <Layout />,
     children: [

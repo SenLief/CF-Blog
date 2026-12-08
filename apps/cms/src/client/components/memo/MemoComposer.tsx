@@ -38,6 +38,7 @@ export interface MemoComposerValue {
 
 interface MemoComposerProps {
   memo: Memo | null;
+  autoFocus?: boolean;
   onCancel: () => void;
   onSubmit: (value: MemoComposerValue) => Promise<void>;
 }
@@ -250,7 +251,12 @@ function PreviewIcon() {
   );
 }
 
-export function MemoComposer({ memo, onCancel, onSubmit }: MemoComposerProps) {
+export function MemoComposer({
+  memo,
+  autoFocus = false,
+  onCancel,
+  onSubmit
+}: MemoComposerProps) {
   const [draft, setDraft] = useState<DraftState>(() =>
     memo ? memoDraft(memo) : cachedDraft()
   );
@@ -537,6 +543,7 @@ export function MemoComposer({ memo, onCancel, onSubmit }: MemoComposerProps) {
 
       <textarea
         aria-label="碎念内容"
+        autoFocus={autoFocus}
         maxLength={20_000}
         onChange={(event) => patchDraft({ content: event.target.value })}
         onKeyDown={handleKeyDown}

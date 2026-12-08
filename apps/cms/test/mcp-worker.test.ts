@@ -1,4 +1,10 @@
-import type { PostDetail, PostInput } from "@cf-blog/contracts";
+import type {
+  Memo,
+  MemoCreateInput,
+  MemoInput,
+  PostDetail,
+  PostInput
+} from "@cf-blog/contracts";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -9,10 +15,16 @@ vi.mock("agents/mcp", () => ({ createMcpHandler: vi.fn() }));
 const mocks = vi.hoisted(() => ({
   changePostStatus: vi.fn(),
   createDraft: vi.fn(),
+  createMemo: vi.fn(),
+  deleteMemo: vi.fn(),
   deletePost: vi.fn(),
+  getMemoById: vi.fn(),
   getPostById: vi.fn(),
   getPostBySlug: vi.fn(),
+  listMemos: vi.fn(),
   listPosts: vi.fn(),
+  requireMemosEnabled: vi.fn(),
+  updateMemo: vi.fn(),
   updatePost: vi.fn()
 }));
 
@@ -29,15 +41,45 @@ vi.mock("../src/worker/post-service", () => ({
   updatePost: mocks.updatePost
 }));
 
+vi.mock("../src/worker/memo-service", () => ({
+  createMemo: mocks.createMemo,
+  deleteMemo: mocks.deleteMemo,
+  getMemoById: mocks.getMemoById,
+  listMemos: mocks.listMemos,
+  requireMemosEnabled: mocks.requireMemosEnabled,
+  updateMemo: mocks.updateMemo
+}));
+
 import { AppError } from "../src/worker/http";
 import { createBlogMcpServer } from "../src/worker/mcp";
 
 const POST_ID = "926a73a9-9432-4d52-8073-76f057929cb0";
+const MEMO_ID = "7d6e60a2-1f6d-40c0-9843-76d3f1244551";
 const NOW = "2026-07-21T08:00:00.000Z";
 
 let currentPost: PostDetail | null;
+let currentMemo: Memo | null;
+let memosEnabled: boolean;
 const openClients: Client[] = [];
 const openServers: McpServer[] = [];
+
+function makeMemo(overrides: Partial<Memo> = {}): Memo {
+  return {
+    id: MEMO_ID,
+    content: "今天下雨了 #日常",
+    tags: ["日常"],
+    images: [],
+    videos: [],
+    location: null,
+    status: "published",
+    isPinned: false,
+    publishedAt: NOW,
+    createdAt: NOW,
+    updatedAt: NOW,
+    version: 0,
+    ...overrides
+  };
+}
 
 function makePost(overrides: Partial<PostDetail> = {}): PostDetail {
   return {
@@ -82,6 +124,7 @@ async function connectClient(): Promise<Client> {
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   const server = createBlogMcpServer({
     db: {} as D1Database,
+    mediaBaseUrl: "https://blog.example.com/media",
     actor: "codex-service-token"
   });
   const client = new Client({ name: "cf-blog-test", version: "1.0.0" });
@@ -100,9 +143,65 @@ function structuredData(result: Awaited<ReturnType<Client["callTool"]>>) {
 
 beforeEach(() => {
   currentPost = null;
+  currentMemo = null;
+  memosEnabled = true;
   vi.clearAllMocks();
   vi.spyOn(console, "log").mockImplementation(() => undefined);
   vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+  mocks.requireMemosEnabled.mockImplementation(async () => {
+    if (!memosEnabled) {
+      throw new AppError(404, "MEMOS_DISABLED", "碎念功能未启用");
+    }
+  });
+  mocks.listMemos.mockImplementation(async () => (currentMemo ? [currentMemo] : []));
+  mocks.getMemoById.mockImplementation(async (_db, id: string) =>
+    currentMemo?.id === id ? currentMemo : null
+  );
+  mocks.createMemo.mockImplementation(
+    async (_db, _mediaBaseUrl: string, input: MemoCreateInput) => {
+      currentMemo = makeMemo({
+        content: input.content,
+        tags: input.tags,
+        location: input.location,
+        status: input.status,
+        publishedAt: input.status === "published" ? NOW : null,
+        version: 0
+      });
+      return currentMemo;
+    }
+  );
+  mocks.updateMemo.mockImplementation(
+    async (_db, id: string, _mediaBaseUrl: string, input: MemoInput) => {
+      if (!currentMemo || currentMemo.id !== id) {
+        throw new AppError(404, "MEMO_NOT_FOUND", "找不到这条碎念");
+      }
+      if (currentMemo.version !== input.version) {
+        throw new AppError(409, "VERSION_CONFLICT", "碎念已在其他页面中更新", {
+          serverVersion: currentMemo.version
+        });
+      }
+      currentMemo = {
+        ...currentMemo,
+        content: input.content,
+        tags: input.tags,
+        location: input.location,
+        status: input.status,
+        isPinned: input.isPinned,
+        publishedAt:
+          input.status === "published" ? currentMemo.publishedAt ?? NOW : null,
+        version: currentMemo.version + 1,
+        updatedAt: NOW
+      };
+      return currentMemo;
+    }
+  );
+  mocks.deleteMemo.mockImplementation(async (_db, id: string) => {
+    if (!currentMemo || currentMemo.id !== id) {
+      throw new AppError(404, "MEMO_NOT_FOUND", "找不到这条碎念");
+    }
+    currentMemo = null;
+  });
 
   mocks.listPosts.mockImplementation(async () =>
     currentPost
@@ -191,7 +290,7 @@ afterEach(async () => {
 });
 
 describe("stateless blog MCP", () => {
-  it("initializes and discovers the six annotated tools", async () => {
+  it("initializes and discovers the annotated post and memo tools", async () => {
     const client = await connectClient();
     const result = await client.listTools();
 
@@ -201,13 +300,26 @@ describe("stateless blog MCP", () => {
       "create_draft",
       "update_post",
       "change_post_status",
-      "delete_post"
+      "delete_post",
+      "list_memos",
+      "create_memo",
+      "update_memo",
+      "delete_memo"
     ]);
     expect(
       result.tools.find((tool) => tool.name === "get_post")?.annotations
     ).toMatchObject({ readOnlyHint: true, destructiveHint: false });
     expect(
       result.tools.find((tool) => tool.name === "delete_post")?.annotations
+    ).toMatchObject({ readOnlyHint: false, destructiveHint: true });
+    expect(
+      result.tools.find((tool) => tool.name === "list_memos")?.annotations
+    ).toMatchObject({ readOnlyHint: true, destructiveHint: false });
+    expect(
+      result.tools.find((tool) => tool.name === "create_memo")?.annotations
+    ).toMatchObject({ readOnlyHint: false, destructiveHint: false });
+    expect(
+      result.tools.find((tool) => tool.name === "delete_memo")?.annotations
     ).toMatchObject({ readOnlyHint: false, destructiveHint: true });
   });
 
@@ -403,6 +515,112 @@ describe("stateless blog MCP", () => {
     );
   });
 
+  it("supports creating, listing, updating, and deleting memos", async () => {
+    const client = await connectClient();
+    const created = await client.callTool({
+      name: "create_memo",
+      arguments: {
+        content: "傍晚散步 #日常 #上海",
+        location: {
+          name: "静安公园",
+          latitude: 31.223456,
+          longitude: 121.446789,
+          precision: "approximate"
+        }
+      }
+    });
+    expect(created.isError).toBeFalsy();
+    expect(structuredData(created)).toMatchObject({
+      data: {
+        id: MEMO_ID,
+        status: "published",
+        tags: ["日常", "上海"],
+        location: {
+          name: "静安公园",
+          latitude: 31.223,
+          longitude: 121.447,
+          precision: "approximate"
+        },
+        version: 0
+      }
+    });
+
+    const listed = await client.callTool({
+      name: "list_memos",
+      arguments: { tag: "日常" }
+    });
+    expect(structuredData(listed)).toMatchObject({
+      data: [{ id: MEMO_ID, tags: ["日常", "上海"] }]
+    });
+
+    const updated = await client.callTool({
+      name: "update_memo",
+      arguments: {
+        memoId: MEMO_ID,
+        expectedVersion: 0,
+        isPinned: true,
+        status: "draft"
+      }
+    });
+    expect(structuredData(updated)).toMatchObject({
+      data: {
+        id: MEMO_ID,
+        content: "傍晚散步 #日常 #上海",
+        isPinned: true,
+        status: "draft",
+        version: 1
+      }
+    });
+
+    const staleDelete = await client.callTool({
+      name: "delete_memo",
+      arguments: {
+        memoId: MEMO_ID,
+        expectedVersion: 0
+      }
+    });
+    expect(staleDelete.isError).toBe(true);
+    expect(structuredData(staleDelete)).toMatchObject({
+      error: {
+        code: "VERSION_CONFLICT",
+        details: { serverVersion: 1 }
+      }
+    });
+
+    const deleted = await client.callTool({
+      name: "delete_memo",
+      arguments: {
+        memoId: MEMO_ID,
+        expectedVersion: 1
+      }
+    });
+    expect(structuredData(deleted)).toMatchObject({
+      data: { id: MEMO_ID, deleted: true }
+    });
+  });
+
+  it("rejects empty memos and disabled memo tools cleanly", async () => {
+    const client = await connectClient();
+    const emptyMemo = await client.callTool({
+      name: "create_memo",
+      arguments: { content: "   " }
+    });
+    expect(emptyMemo.isError).toBe(true);
+    expect(structuredData(emptyMemo)).toMatchObject({
+      error: { code: "INVALID_MEMO_INPUT" }
+    });
+
+    memosEnabled = false;
+    const disabledList = await client.callTool({
+      name: "list_memos",
+      arguments: {}
+    });
+    expect(disabledList.isError).toBe(true);
+    expect(structuredData(disabledList)).toMatchObject({
+      error: { code: "MEMOS_DISABLED" }
+    });
+  });
+
   it("creates a fresh MCP server for separate client sessions", async () => {
     const first = await connectClient();
     const second = await connectClient();
@@ -411,7 +629,7 @@ describe("stateless blog MCP", () => {
       first.listTools(),
       second.listTools()
     ]);
-    expect(firstTools.tools).toHaveLength(6);
-    expect(secondTools.tools).toHaveLength(6);
+    expect(firstTools.tools).toHaveLength(10);
+    expect(secondTools.tools).toHaveLength(10);
   });
 });
