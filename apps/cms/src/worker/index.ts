@@ -65,6 +65,7 @@ type AppContext = {
   Variables: {
     requestId: string;
     userEmail: string;
+    authDurationMs?: number;
   };
 };
 
@@ -109,7 +110,8 @@ app.all("/mcp", async (c) =>
     c.env,
     // Hono types only the legacy subset; Workers supplies the full context here.
     c.executionCtx as ExecutionContext,
-    c.get("userEmail")
+    c.get("userEmail"),
+    { authDurationMs: c.get("authDurationMs") }
   )
 );
 

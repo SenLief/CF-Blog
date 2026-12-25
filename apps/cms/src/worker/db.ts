@@ -70,7 +70,12 @@ interface PostSummaryRow {
 interface PostRow extends PostSummaryRow {
   content_markdown: string;
   content_html: string;
+  content_length?: number;
 }
+
+export type PostDetailWithLength = PostDetail & {
+  contentLength?: number;
+};
 
 interface GroupRow {
   id: string;
@@ -143,6 +148,17 @@ const POST_METADATA_JOINS = `
 `;
 const POST_SELECT = `
   SELECT p.*, ${POST_METADATA_COLUMNS}
+  FROM posts p
+  ${POST_METADATA_JOINS}
+`;
+const POST_EDIT_SELECT = `
+  SELECT ${POST_SUMMARY_COLUMNS}, p.content_markdown, '' AS content_html, ${POST_METADATA_COLUMNS}
+  FROM posts p
+  ${POST_METADATA_JOINS}
+`;
+const POST_SUMMARY_ONLY_SELECT = `
+  SELECT ${POST_SUMMARY_COLUMNS}, '' AS content_markdown, '' AS content_html,
+    length(p.content_markdown) AS content_length, ${POST_METADATA_COLUMNS}
   FROM posts p
   ${POST_METADATA_JOINS}
 `;
@@ -241,11 +257,14 @@ function mapGroup(row: GroupRow): GroupSummary {
   };
 }
 
-function mapPost(row: PostRow): PostDetail {
+function mapPost(row: PostRow): PostDetailWithLength {
   return {
     ...mapSummary(row),
     contentMarkdown: row.content_markdown,
-    contentHtml: row.content_html
+    contentHtml: row.content_html,
+    ...(typeof row.content_length === "number"
+      ? { contentLength: row.content_length }
+      : {})
   };
 }
 
@@ -268,9 +287,31 @@ const siteSettingsCache = new WeakMap<
   D1Database,
   Map<string, { value: SiteSettings; expiresAt: number }>
 >();
+const memosEnabledCache = new WeakMap<
+  D1Database,
+  { value: boolean; expiresAt: number }
+>();
 
 export function invalidateSiteSettingsCache(db: D1Database): void {
   siteSettingsCache.delete(db);
+  memosEnabledCache.delete(db);
+}
+
+export async function isMemosEnabled(db: D1Database): Promise<boolean> {
+  const now = Date.now();
+  const cached = memosEnabledCache.get(db);
+  if (cached && cached.expiresAt > now) {
+    return cached.value;
+  }
+  const row = await db
+    .prepare("SELECT enable_memos FROM site_settings WHERE id = 1")
+    .first<{ enable_memos: number }>();
+  const enabled = row?.enable_memos === 1;
+  memosEnabledCache.set(db, {
+    value: enabled,
+    expiresAt: now + SITE_SETTINGS_CACHE_TTL_MS
+  });
+  return enabled;
 }
 
 export async function getSiteSettings(
@@ -304,6 +345,10 @@ export async function getSiteSettings(
   }
   byBaseUrl.set(mediaBaseUrl, {
     value: settings,
+    expiresAt: now + SITE_SETTINGS_CACHE_TTL_MS
+  });
+  memosEnabledCache.set(db, {
+    value: settings.enableMemos,
     expiresAt: now + SITE_SETTINGS_CACHE_TTL_MS
   });
   return settings;
@@ -454,6 +499,352 @@ export async function getGroupDetailById(
   };
 }
 
+export async function getGroupDetailForAdmin(
+  db: D1Database,
+  locator: {
+    groupId?: string;
+    slug?: string;
+    limit?: number;
+    offset?: number;
+  }
+): Promise<GroupDetail | null> {
+  const limit = Math.min(locator.limit ?? 500, 500);
+  const offset = locator.offset ?? 0;
+
+  if (locator.groupId) {
+    const [groupResult, postsResult] = await db.batch([
+      db
+        .prepare(`${GROUP_SELECT} WHERE g.id = ? GROUP BY g.id`)
+        .bind(locator.groupId),
+      db
+        .prepare(
+          `WITH post_page AS (
+             SELECT ${POST_SUMMARY_COLUMNS}
+             FROM posts p
+             WHERE p.status = 'published'
+               AND p.group_id = ?
+               AND p.slug != ? COLLATE NOCASE
+             ORDER BY p.group_position ASC, p.published_at ASC, p.id ASC
+             LIMIT ? OFFSET ?
+           )
+           SELECT p.*, ${POST_METADATA_COLUMNS}
+           FROM post_page p
+           ${POST_METADATA_JOINS}
+           GROUP BY p.id
+           ORDER BY p.group_position ASC, p.published_at ASC, p.id ASC`
+        )
+        .bind(locator.groupId, ABOUT_PAGE_SLUG, limit, offset)
+    ]);
+    const groupRow = (groupResult?.results[0] as GroupRow | undefined) ?? null;
+    if (!groupRow) return null;
+    const postRows = (postsResult?.results ?? []) as PostSummaryRow[];
+    return {
+      ...mapGroup(groupRow),
+      posts: postRows.map(mapSummary)
+    };
+  }
+
+  if (locator.slug) {
+    const [groupResult, postsResult] = await db.batch([
+      db
+        .prepare(`${GROUP_SELECT} WHERE g.slug = ? COLLATE NOCASE GROUP BY g.id`)
+        .bind(locator.slug),
+      db
+        .prepare(
+          `WITH post_page AS (
+             SELECT ${POST_SUMMARY_COLUMNS}
+             FROM posts p
+             JOIN "groups" target_g ON target_g.id = p.group_id
+             WHERE target_g.slug = ? COLLATE NOCASE
+               AND p.status = 'published'
+               AND p.slug != ? COLLATE NOCASE
+             ORDER BY p.group_position ASC, p.published_at ASC, p.id ASC
+             LIMIT ? OFFSET ?
+           )
+           SELECT p.*, ${POST_METADATA_COLUMNS}
+           FROM post_page p
+           ${POST_METADATA_JOINS}
+           GROUP BY p.id
+           ORDER BY p.group_position ASC, p.published_at ASC, p.id ASC`
+        )
+        .bind(locator.slug, ABOUT_PAGE_SLUG, limit, offset)
+    ]);
+    const groupRow = (groupResult?.results[0] as GroupRow | undefined) ?? null;
+    if (!groupRow) return null;
+    const postRows = (postsResult?.results ?? []) as PostSummaryRow[];
+    return {
+      ...mapGroup(groupRow),
+      posts: postRows.map(mapSummary)
+    };
+  }
+
+  return null;
+}
+
+export interface OverviewMemoRecord {
+  id: string;
+  content: string;
+  tags: string[];
+  status: "draft" | "published";
+  isPinned: boolean;
+  publishedAt: string | null;
+  updatedAt: string;
+  version: number;
+}
+
+export interface BlogOverview {
+  posts: PostStatusCounts;
+  memos: MemoStatusCounts;
+  groups: GroupSummary[];
+  recentPosts: PostSummary[];
+  recentMemos: OverviewMemoRecord[];
+  tags?: TagSummary[];
+}
+
+interface OverviewMemoRow {
+  id: string;
+  content_markdown: string;
+  status: "draft" | "published";
+  is_pinned: number;
+  version: number;
+  published_at: string | null;
+  created_at: string;
+  updated_at: string;
+  tags: string | null;
+}
+
+export async function getBlogOverview(
+  db: D1Database,
+  options: { recentLimit: number; includeTags: boolean }
+): Promise<BlogOverview> {
+  const recentLimit = Math.max(0, Math.min(options.recentLimit, 20));
+  const statements: D1PreparedStatement[] = [
+    db.prepare("SELECT enable_memos FROM site_settings WHERE id = 1"),
+    db.prepare(
+      `SELECT
+        COUNT(*) AS total,
+        COALESCE(SUM(status = 'draft'), 0) AS drafts,
+        COALESCE(SUM(status = 'published'), 0) AS published,
+        COALESCE(SUM(status = 'archived'), 0) AS archived
+       FROM posts`
+    ),
+    db.prepare(
+      `SELECT
+        COUNT(*) AS total,
+        COALESCE(SUM(status = 'draft'), 0) AS drafts,
+        COALESCE(SUM(status = 'published'), 0) AS published
+       FROM memos`
+    ),
+    db.prepare(
+      `${GROUP_SELECT}
+       GROUP BY g.id
+       ORDER BY g.sort_order ASC, g.created_at ASC`
+    )
+  ];
+
+  const recentPostsIndex = recentLimit > 0 ? statements.length : -1;
+  if (recentLimit > 0) {
+    statements.push(
+      db
+        .prepare(
+          `WITH post_page AS (
+             SELECT p.id, p.slug, p.title, '' AS excerpt, '' AS cover_url, p.status,
+               p.reading_minutes, p.version, p.published_at, p.created_at, p.updated_at,
+               p.group_id, p.group_position
+             FROM posts p
+             ORDER BY COALESCE(p.published_at, p.updated_at) DESC, p.id DESC
+             LIMIT ?
+           )
+           SELECT p.*, ${POST_METADATA_COLUMNS}
+           FROM post_page p
+           ${POST_METADATA_JOINS}
+           GROUP BY p.id
+           ORDER BY COALESCE(p.published_at, p.updated_at) DESC, p.id DESC`
+        )
+        .bind(recentLimit)
+    );
+  }
+
+  const recentMemosIndex = recentLimit > 0 ? statements.length : -1;
+  if (recentLimit > 0) {
+    statements.push(
+      db
+        .prepare(
+          `WITH memo_page AS (
+             SELECT id, content_markdown, status, is_pinned, version,
+               published_at, created_at, updated_at
+             FROM memos
+             ORDER BY is_pinned DESC,
+               COALESCE(published_at, created_at) DESC,
+               id DESC
+             LIMIT ?
+           )
+           SELECT m.*,
+             COALESCE(group_concat(t.name, char(31)), '') AS tags
+           FROM memo_page m
+           LEFT JOIN memo_tags mt ON mt.memo_id = m.id
+           LEFT JOIN tags t ON t.id = mt.tag_id
+           GROUP BY m.id
+           ORDER BY m.is_pinned DESC,
+             COALESCE(m.published_at, m.created_at) DESC,
+             m.id DESC`
+        )
+        .bind(recentLimit)
+    );
+  }
+
+  const tagsIndex = options.includeTags ? statements.length : -1;
+  if (options.includeTags) {
+    statements.push(
+      db
+        .prepare(
+          `SELECT t.name, COUNT(p.id) AS count
+           FROM tags t
+           JOIN post_tags pt ON pt.tag_id = t.id
+           JOIN posts p ON p.id = pt.post_id
+           WHERE p.status = 'published'
+             AND p.slug != ? COLLATE NOCASE
+           GROUP BY t.id
+           HAVING COUNT(p.id) > 0
+           ORDER BY t.name COLLATE NOCASE ASC`
+        )
+        .bind(ABOUT_PAGE_SLUG)
+    );
+  }
+
+  const results = await db.batch(statements);
+  const settingRow = results[0]?.results[0] as { enable_memos: number } | undefined;
+  const memosEnabled = settingRow?.enable_memos === 1;
+  memosEnabledCache.set(db, {
+    value: memosEnabled,
+    expiresAt: Date.now() + SITE_SETTINGS_CACHE_TTL_MS
+  });
+
+  const postCountRow = results[1]?.results[0] as PostStatusCounts | undefined;
+  const posts: PostStatusCounts = {
+    total: Number(postCountRow?.total ?? 0),
+    drafts: Number(postCountRow?.drafts ?? 0),
+    published: Number(postCountRow?.published ?? 0),
+    archived: Number(postCountRow?.archived ?? 0)
+  };
+
+  const memoCountRow = results[2]?.results[0] as
+    | { total: number; drafts: number; published: number }
+    | undefined;
+  const memos: MemoStatusCounts = memosEnabled
+    ? {
+        enabled: true,
+        total: Number(memoCountRow?.total ?? 0),
+        drafts: Number(memoCountRow?.drafts ?? 0),
+        published: Number(memoCountRow?.published ?? 0)
+      }
+    : { enabled: false, total: 0, drafts: 0, published: 0 };
+
+  const groups = ((results[3]?.results ?? []) as GroupRow[]).map(mapGroup);
+  const recentPosts =
+    recentPostsIndex >= 0
+      ? ((results[recentPostsIndex]?.results ?? []) as PostSummaryRow[]).map(
+          mapSummary
+        )
+      : [];
+  const recentMemos =
+    recentMemosIndex >= 0 && memosEnabled
+      ? ((results[recentMemosIndex]?.results ?? []) as OverviewMemoRow[]).map(
+          (row) => ({
+            id: row.id,
+            content: row.content_markdown,
+            tags: row.tags
+              ? row.tags
+                  .split("\u001f")
+                  .filter(Boolean)
+                  .sort((a, b) => {
+                    const left = a.toLowerCase();
+                    const right = b.toLowerCase();
+                    return left < right ? -1 : left > right ? 1 : 0;
+                  })
+              : [],
+            status: row.status,
+            isPinned: row.is_pinned === 1,
+            publishedAt: row.published_at,
+            updatedAt: row.updated_at,
+            version: row.version
+          })
+        )
+      : [];
+  const tags =
+    tagsIndex >= 0
+      ? ((results[tagsIndex]?.results ?? []) as TagSummary[])
+      : undefined;
+
+  return {
+    posts,
+    memos,
+    groups,
+    recentPosts,
+    recentMemos,
+    ...(tags === undefined ? {} : { tags })
+  };
+}
+
+export interface PostStatusCounts {
+  total: number;
+  drafts: number;
+  published: number;
+  archived: number;
+}
+
+export interface MemoStatusCounts {
+  enabled: boolean;
+  total: number;
+  drafts: number;
+  published: number;
+}
+
+export async function getPostStatusCounts(
+  db: D1Database
+): Promise<PostStatusCounts> {
+  const row = await db
+    .prepare(
+      `SELECT
+        COUNT(*) AS total,
+        COALESCE(SUM(status = 'draft'), 0) AS drafts,
+        COALESCE(SUM(status = 'published'), 0) AS published,
+        COALESCE(SUM(status = 'archived'), 0) AS archived
+       FROM posts`
+    )
+    .first<PostStatusCounts>();
+  return {
+    total: Number(row?.total ?? 0),
+    drafts: Number(row?.drafts ?? 0),
+    published: Number(row?.published ?? 0),
+    archived: Number(row?.archived ?? 0)
+  };
+}
+
+export async function getMemoStatusCounts(
+  db: D1Database
+): Promise<MemoStatusCounts> {
+  const enabled = await isMemosEnabled(db);
+  if (!enabled) {
+    return { enabled: false, total: 0, drafts: 0, published: 0 };
+  }
+  const row = await db
+    .prepare(
+      `SELECT
+        COUNT(*) AS total,
+        COALESCE(SUM(status = 'draft'), 0) AS drafts,
+        COALESCE(SUM(status = 'published'), 0) AS published
+       FROM memos`
+    )
+    .first<{ total: number; drafts: number; published: number }>();
+  return {
+    enabled: true,
+    total: Number(row?.total ?? 0),
+    drafts: Number(row?.drafts ?? 0),
+    published: Number(row?.published ?? 0)
+  };
+}
+
 export async function getGroupDetailBySlug(
   db: D1Database,
   slug: string,
@@ -494,12 +885,15 @@ export async function createGroup(
   db: D1Database,
   input: GroupInput
 ): Promise<GroupSummary> {
-  await assertGroupIdentityAvailable(db, input.name, input.slug);
+  const [, position] = await Promise.all([
+    assertGroupIdentityAvailable(db, input.name, input.slug),
+    db
+      .prepare('SELECT COALESCE(MAX(sort_order), -1) + 1 AS position FROM "groups"')
+      .first<{ position: number }>()
+  ]);
   const id = crypto.randomUUID();
   const timestamp = nowIso();
-  const position = await db
-    .prepare('SELECT COALESCE(MAX(sort_order), -1) + 1 AS position FROM "groups"')
-    .first<{ position: number }>();
+  const sortOrder = position?.position ?? 0;
   await db
     .prepare(
       `INSERT INTO "groups" (
@@ -511,28 +905,39 @@ export async function createGroup(
       input.name,
       input.slug,
       input.description,
-      position?.position ?? 0,
+      sortOrder,
       timestamp,
       timestamp
     )
     .run();
-  const group = await getGroupById(db, id);
-  if (!group) {
-    throw new AppError(500, "GROUP_CREATE_FAILED", "分组创建失败");
-  }
-  return group;
+  return {
+    id,
+    name: input.name,
+    slug: input.slug,
+    description: input.description,
+    sortOrder,
+    postCount: 0,
+    createdAt: timestamp,
+    updatedAt: timestamp
+  };
 }
 
 export async function updateGroup(
   db: D1Database,
   id: string,
-  input: GroupInput
+  input: GroupInput,
+  options: { existing?: GroupSummary } = {}
 ): Promise<GroupSummary> {
-  const existing = await getGroupById(db, id);
+  const existing = options.existing ?? (await getGroupById(db, id));
   if (!existing) {
     throw new AppError(404, "GROUP_NOT_FOUND", "找不到分组");
   }
-  await assertGroupIdentityAvailable(db, input.name, input.slug, id);
+  const identityChanged =
+    existing.name.toLocaleLowerCase() !== input.name.toLocaleLowerCase() ||
+    existing.slug.toLocaleLowerCase() !== input.slug.toLocaleLowerCase();
+  if (identityChanged) {
+    await assertGroupIdentityAvailable(db, input.name, input.slug, id);
+  }
   const timestamp = nowIso();
   const statements: D1PreparedStatement[] = [];
   if (existing.slug !== input.slug) {
@@ -560,12 +965,18 @@ export async function updateGroup(
       )
       .bind(input.name, input.slug, input.description, timestamp, id)
   );
-  await db.batch(statements);
-  const group = await getGroupById(db, id);
-  if (!group) {
-    throw new AppError(500, "GROUP_UPDATE_FAILED", "分组更新失败");
+  if (statements.length > 1) {
+    await db.batch(statements);
+  } else {
+    await statements[0]!.run();
   }
-  return group;
+  return {
+    ...existing,
+    name: input.name,
+    slug: input.slug,
+    description: input.description,
+    updatedAt: timestamp
+  };
 }
 
 async function assertGroupIdentityAvailable(
@@ -575,15 +986,23 @@ async function assertGroupIdentityAvailable(
   excludeId?: string
 ): Promise<void> {
   const values = excludeId ? [name, slug, excludeId] : [name, slug];
-  const duplicate = await db
-    .prepare(
-      `SELECT id, name, slug FROM "groups"
-       WHERE (name = ? COLLATE NOCASE OR slug = ? COLLATE NOCASE)
-       ${excludeId ? "AND id != ?" : ""}
-       LIMIT 1`
-    )
-    .bind(...values)
-    .first<{ id: string; name: string; slug: string }>();
+  const [duplicate, redirect] = await Promise.all([
+    db
+      .prepare(
+        `SELECT id, name, slug FROM "groups"
+         WHERE (name = ? COLLATE NOCASE OR slug = ? COLLATE NOCASE)
+         ${excludeId ? "AND id != ?" : ""}
+         LIMIT 1`
+      )
+      .bind(...values)
+      .first<{ id: string; name: string; slug: string }>(),
+    db
+      .prepare(
+        "SELECT group_id FROM group_redirects WHERE from_slug = ? COLLATE NOCASE"
+      )
+      .bind(slug)
+      .first<{ group_id: string }>()
+  ]);
   if (duplicate) {
     throw new AppError(
       409,
@@ -595,12 +1014,6 @@ async function assertGroupIdentityAvailable(
         : "分组 Slug 已存在"
     );
   }
-  const redirect = await db
-    .prepare(
-      "SELECT group_id FROM group_redirects WHERE from_slug = ? COLLATE NOCASE"
-    )
-    .bind(slug)
-    .first<{ group_id: string }>();
   if (redirect && redirect.group_id !== excludeId) {
     throw new AppError(409, "GROUP_SLUG_CONFLICT", "该 Slug 已被旧分组地址使用");
   }
@@ -628,37 +1041,31 @@ export async function reorderGroups(
   return listGroups(db);
 }
 
-export async function replaceGroupPosts(
+export async function assertGroupPostsEligible(
   db: D1Database,
-  groupId: string,
-  postIds: string[]
-): Promise<GroupDetail> {
-  const group = await getGroupById(db, groupId);
-  if (!group) {
-    throw new AppError(404, "GROUP_NOT_FOUND", "找不到分组");
-  }
+  postIds: string[],
+  allowedGroupId?: string
+): Promise<void> {
   if (new Set(postIds).size !== postIds.length) {
     throw new AppError(422, "GROUP_POSTS_DUPLICATED", "文章排序中存在重复项");
   }
+  if (postIds.length === 0) return;
   const requested = JSON.stringify(postIds);
-  const rows =
-    postIds.length === 0
-      ? []
-      : (
-          await db
-            .prepare(
-              `SELECT p.id, p.slug, p.status, p.group_id
-               FROM posts p
-               JOIN json_each(?) requested ON requested.value = p.id`
-            )
-            .bind(requested)
-            .all<{
-              id: string;
-              slug: string;
-              status: PostStatus;
-              group_id: string | null;
-            }>()
-        ).results;
+  const rows = (
+    await db
+      .prepare(
+        `SELECT p.id, p.slug, p.status, p.group_id
+         FROM posts p
+         JOIN json_each(?) requested ON requested.value = p.id`
+      )
+      .bind(requested)
+      .all<{
+        id: string;
+        slug: string;
+        status: PostStatus;
+        group_id: string | null;
+      }>()
+  ).results;
   if (rows.length !== postIds.length) {
     throw new AppError(404, "GROUP_POST_NOT_FOUND", "排序列表中包含不存在的文章");
   }
@@ -668,9 +1075,23 @@ export async function replaceGroupPosts(
   if (rows.some((post) => isStandalonePageSlug(post.slug))) {
     throw new AppError(422, "GROUP_REJECTS_STANDALONE_PAGE", "独立页面不能加入系列");
   }
-  if (rows.some((post) => post.group_id && post.group_id !== groupId)) {
+  if (rows.some((post) => post.group_id && post.group_id !== allowedGroupId)) {
     throw new AppError(409, "POST_ALREADY_GROUPED", "有文章已属于其他分组");
   }
+}
+
+export async function replaceGroupPosts(
+  db: D1Database,
+  groupId: string,
+  postIds: string[],
+  options: { existing?: GroupSummary } = {}
+): Promise<GroupDetail> {
+  const group = options.existing ?? (await getGroupById(db, groupId));
+  if (!group) {
+    throw new AppError(404, "GROUP_NOT_FOUND", "找不到分组");
+  }
+  await assertGroupPostsEligible(db, postIds, groupId);
+  const requested = JSON.stringify(postIds);
 
   const timestamp = nowIso();
   await db.batch([
@@ -727,10 +1148,17 @@ function assertExactIds(
 
 export async function getPostById(
   db: D1Database,
-  id: string
-): Promise<PostDetail | null> {
+  id: string,
+  options: { includeHtml?: boolean; includeContent?: boolean } = {}
+): Promise<PostDetailWithLength | null> {
+  const select =
+    options.includeContent === false
+      ? POST_SUMMARY_ONLY_SELECT
+      : options.includeHtml === false
+        ? POST_EDIT_SELECT
+        : POST_SELECT;
   const row = await db
-    .prepare(`${POST_SELECT} WHERE p.id = ? GROUP BY p.id`)
+    .prepare(`${select} WHERE p.id = ? GROUP BY p.id`)
     .bind(id)
     .first<PostRow>();
   return row ? mapPost(row) : null;
@@ -738,11 +1166,18 @@ export async function getPostById(
 
 export async function getPostBySlug(
   db: D1Database,
-  slug: string
-): Promise<PostDetail | null> {
+  slug: string,
+  options: { includeHtml?: boolean; includeContent?: boolean } = {}
+): Promise<PostDetailWithLength | null> {
+  const select =
+    options.includeContent === false
+      ? POST_SUMMARY_ONLY_SELECT
+      : options.includeHtml === false
+        ? POST_EDIT_SELECT
+        : POST_SELECT;
   const row = await db
     .prepare(
-      `${POST_SELECT}
+      `${select}
        WHERE p.slug = ? COLLATE NOCASE
        GROUP BY p.id`
     )
@@ -903,11 +1338,22 @@ export async function prepareGroupPositionCompaction(
 
 export async function deleteGroup(
   db: D1Database,
-  id: string
-): Promise<void> {
+  id: string,
+  options: { confirmName?: string } = {}
+): Promise<{ id: string; name: string; deleted: true }> {
   const group = await getGroupById(db, id);
   if (!group) {
     throw new AppError(404, "GROUP_NOT_FOUND", "找不到分组");
+  }
+  if (
+    options.confirmName !== undefined &&
+    group.name !== options.confirmName
+  ) {
+    throw new AppError(
+      422,
+      "GROUP_NAME_MISMATCH",
+      "确认名称与当前系列名称不一致"
+    );
   }
   const remaining = (await listGroups(db))
     .filter((item) => item.id !== id)
@@ -930,6 +1376,7 @@ export async function deleteGroup(
     )
   ];
   await db.batch(statements);
+  return { id: group.id, name: group.name, deleted: true };
 }
 
 export async function resolveTagIds(
@@ -1043,7 +1490,7 @@ export async function createRevision(
   await db.batch(prepareRevisionStatements(db, post, reason, nowIso()));
 }
 
-function prepareRevisionStatements(
+export function prepareRevisionStatements(
   db: D1Database,
   post: RevisionSource,
   reason: PostRevision["reason"],

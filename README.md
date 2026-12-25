@@ -6,7 +6,7 @@
 - **完整内容工作流**：支持长文写作、实时预览、版本快照与回滚、乐观锁防覆盖、系列分组、独立关于页、碎念（Memos）与图文/视频素材库。
 - **零客户端 JS 语法高亮**：服务端统一完成 Markdown 安全清理与代码语法高亮，自动适配浅色与深色阅读主题。
 - **边缘性能优先**：接入 Cloudflare Cache API 边缘缓存、R2 条件请求（`ETag` / `304`）、D1 索引化查询与后台路由按需拆包。
-- **原生 MCP 集成**：内置无状态 Streamable HTTP `/mcp` 端点，支持通过 Codex 等 MCP 客户端安全检索、起草、更新与管理文章。
+- **原生 MCP 集成**：内置无状态 Streamable HTTP `/mcp` 端点，收敛为 14 个写作与内容管理工具，覆盖概览、文章、系列与碎念，支持单次 D1 批量查询、紧凑响应、长文大纲/分段读取与 `Server-Timing` 观测。
 
 ---
 
@@ -47,7 +47,7 @@
 
 - **身份与访问控制**：管理后台与 `/mcp` 均由 Cloudflare Access 保护，Worker 端基于缓存的 JWKS 再次校验 Access JWT 签名、Issuer 与 Audience；浏览器写操作强制校验 Same-Origin。
 - **内容安全**：Markdown 经 `unified` / `rehype-sanitize` 严格清理后再进行代码高亮与输出，拦截危险 HTML 与任意 `iframe` 注入。
-- **边缘缓存与数据库优化**：公开页面与 `/media/*` 接入 Cloudflare Cache API，媒体代理支持 `HEAD` 与 `If-None-Match`（`304`）；标签统计与筛选在 SQL 层完成，标签写入批量化消除 N+1 往返。
+- **边缘缓存与数据库优化**：公开页面与 `/media/*` 接入 Cloudflare Cache API，媒体代理支持 `HEAD` 与 `If-None-Match`（`304`）；标签统计与筛选在 SQL 层完成，标签写入批量化消除 N+1 往返；MCP 只读路径通过 `db.batch()` 合并往返并按需跳过正文与媒体列读取，响应头输出 `Server-Timing`。
 
 ---
 
@@ -206,12 +206,14 @@ pnpm deploy
 
 ## MCP 集成
 
-CMS Worker 在 `/mcp` 提供无状态 Streamable HTTP MCP 接口，支持外部 AI 工具或写作客户端安全管理博客文章：
+CMS Worker 在 `/mcp` 提供无状态 Streamable HTTP MCP 接口，按写作与日常维护场景收敛为 14 个工具，支持外部 AI 工具或客户端安全管理博客内容：
 
-- **只读工具**：`search_posts`、`get_post`
-- **写入工具**：`create_draft`、`update_post`、`change_post_status`、`delete_post`
+- **概览**：`get_overview`（单次 D1 批量查询返回文章与碎念状态计数、全部系列列表及紧凑的最近动态预览，可选附带已发布标签统计）
+- **文章**：`search_posts`（默认返回紧凑摘要，可选附带截断摘要与分页）、`get_post`（支持 `includeContent: false` 跳过 D1 正文列读取、`outlineOnly` 标题大纲提取以及 `contentOffset`/`maxContentChars` 分段读取）、`create_post`（默认草稿，可一步发布并加入系列）、`update_post`（局部更新并一步切换状态）、`delete_post`
+- **系列（专题）**：`get_series`（单次批量读取系列详情与紧凑分页文章列表）、`create_series`、`update_series`（支持局部改元信息与编排文章顺序）、`delete_series`
+- **碎念（Memos）**：`list_memos`（单次批量查询，默认截断长正文并仅返回媒体计数，传 `includeMedia: true` 获取附件详情）、`create_memo`、`update_memo`、`delete_memo`
 
-所有调用均复用 Cloudflare Access Service Token 鉴权、乐观锁版本校验及删除标题二次确认。完整接入与密钥轮换流程参见 [Codex MCP 接入与运维指南](docs/codex-mcp.md)。
+所有调用均复用 Cloudflare Access Service Token 鉴权、乐观锁版本校验及删除标题/名称二次确认，`/mcp` 响应附带 `Server-Timing` 耗时观测头。完整接入与密钥轮换流程参见 [Codex MCP 接入与运维指南](docs/codex-mcp.md)。
 
 ---
 

@@ -4,8 +4,11 @@ import {
   createMemo,
   deleteMemo,
   listMemos,
+  listMemosForMcp,
+  requireMemosEnabled,
   updateMemo
 } from "../src/worker/memo-service";
+import { invalidateSiteSettingsCache } from "../src/worker/db";
 
 const MEMO_ID = "80b52b6d-6a29-46d0-a11d-9fcebb2d76e3";
 const NOW = "2026-07-27T08:00:00.000Z";
@@ -178,5 +181,182 @@ describe("memo service", () => {
 
     expect(db.prepare).toHaveBeenCalledWith("DELETE FROM memos WHERE id = ?");
     expect(deletion.bind).toHaveBeenCalledWith(MEMO_ID);
+  });
+
+  it("atomically enforces expectedVersion on deleteMemo and reports conflicts", async () => {
+    const deleteMatch = statement({ changes: 1 });
+    const dbSuccess = {
+      prepare: vi.fn().mockReturnValue(deleteMatch)
+    } as unknown as D1Database;
+    await deleteMemo(dbSuccess, MEMO_ID, { expectedVersion: 2 });
+    expect(dbSuccess.prepare).toHaveBeenCalledTimes(1);
+    expect(dbSuccess.prepare).toHaveBeenCalledWith(
+      "DELETE FROM memos WHERE id = ? AND version = ?"
+    );
+    expect(deleteMatch.bind).toHaveBeenCalledWith(MEMO_ID, 2);
+
+    const deleteMiss = statement({ changes: 0 });
+    const lookupVersion = statement({ first: { version: 4 } });
+    const dbConflict = {
+      prepare: vi.fn((sql: string) =>
+        sql.startsWith("DELETE") ? deleteMiss : lookupVersion
+      )
+    } as unknown as D1Database;
+    await expect(
+      deleteMemo(dbConflict, MEMO_ID, { expectedVersion: 2 })
+    ).rejects.toMatchObject({
+      code: "VERSION_CONFLICT",
+      status: 409,
+      details: { serverVersion: 4 }
+    });
+  });
+
+  it("caches requireMemosEnabled and refreshes after settings cache invalidation", async () => {
+    const query = statement({ first: { enable_memos: 1 } });
+    const db = {
+      prepare: vi.fn().mockReturnValue(query)
+    } as unknown as D1Database;
+
+    await requireMemosEnabled(db);
+    await requireMemosEnabled(db);
+    expect(query.first).toHaveBeenCalledTimes(1);
+
+    invalidateSiteSettingsCache(db);
+    query.first.mockResolvedValueOnce({ enable_memos: 0 });
+    await expect(requireMemosEnabled(db)).rejects.toMatchObject({
+      code: "MEMOS_DISABLED",
+      status: 404
+    });
+    expect(query.first).toHaveBeenCalledTimes(2);
+  });
+
+  it("skips duplicate reads and relation writes when updateMemo receives existing memo with unchanged tags and images", async () => {
+    const updateStmt = statement({ changes: 1 });
+    const db = {
+      prepare: vi.fn().mockReturnValue(updateStmt),
+      batch: vi.fn().mockResolvedValue([{ meta: { changes: 1 } }])
+    } as unknown as D1Database;
+    const existing: Memo = {
+      id: MEMO_ID,
+      content: "旧正文 #日常",
+      tags: ["日常"],
+      images: [],
+      videos: [],
+      location: null,
+      status: "published",
+      isPinned: false,
+      publishedAt: NOW,
+      createdAt: NOW,
+      updatedAt: NOW,
+      version: 1
+    };
+
+    const updated = await updateMemo(
+      db,
+      MEMO_ID,
+      MEDIA_BASE_URL,
+      {
+        content: "新正文 #日常",
+        tags: ["日常"],
+        imageIds: [],
+        videoUrls: [],
+        location: null,
+        status: "published",
+        isPinned: true,
+        version: 1
+      },
+      { existing }
+    );
+
+    expect(updated).toMatchObject({
+      id: MEMO_ID,
+      content: "新正文 #日常",
+      tags: ["日常"],
+      isPinned: true,
+      version: 2
+    });
+    expect(db.prepare).toHaveBeenCalledTimes(1);
+    expect(db.batch).toHaveBeenCalledWith([updateStmt]);
+  });
+
+  it("fetches memos for MCP in a single D1 batch and parses inline images when includeMedia is true", async () => {
+    const stmts: Array<ReturnType<typeof statement>> = [];
+    const queries: string[] = [];
+    const db = {
+      prepare: vi.fn((sql: string) => {
+        queries.push(sql);
+        const s = statement();
+        stmts.push(s);
+        return s;
+      }),
+      batch: vi.fn().mockResolvedValue([
+        { results: [{ enable_memos: 1 }] },
+        {
+          results: [
+            {
+              ...memoRow({ content_markdown: "带图碎念 #日出" }),
+              tags: "日出\u001f每日",
+              images_json: JSON.stringify([
+                {
+                  id: "img-2",
+                  object_key: "2026-12/2.jpg",
+                  filename: "2.jpg",
+                  mime_type: "image/jpeg",
+                  bytes: 200,
+                  alt: "图2",
+                  width: 800,
+                  height: 600,
+                  sort_order: 1
+                },
+                {
+                  id: "img-1",
+                  object_key: "2026-12/1.jpg",
+                  filename: "1.jpg",
+                  mime_type: "image/jpeg",
+                  bytes: 100,
+                  alt: "图1",
+                  width: 800,
+                  height: 600,
+                  sort_order: 0
+                }
+              ])
+            }
+          ]
+        }
+      ])
+    } as unknown as D1Database;
+
+    const items = await listMemosForMcp(db, MEDIA_BASE_URL, {
+      includeMedia: true,
+      limit: 11,
+      offset: 0
+    });
+
+    expect(db.batch).toHaveBeenCalledTimes(1);
+    expect(queries).toHaveLength(2);
+    expect(queries[1]).toContain("json_group_array");
+    expect(items).toHaveLength(1);
+    expect(items[0]?.tags).toEqual(["日出", "每日"]);
+    expect(items[0]?.imageCount).toBe(2);
+    expect(items[0]?.images.map((img) => img.id)).toEqual(["img-1", "img-2"]);
+    expect(items[0]?.images[0]?.url).toBe("https://media.example.com/2026-12/1.jpg");
+  });
+
+  it("rejects listMemosForMcp cleanly when memos are disabled", async () => {
+    const db = {
+      prepare: vi.fn(() => statement()),
+      batch: vi.fn().mockResolvedValue([
+        { results: [{ enable_memos: 0 }] },
+        { results: [] }
+      ])
+    } as unknown as D1Database;
+
+    await expect(
+      listMemosForMcp(db, MEDIA_BASE_URL, { includeMedia: false })
+    ).rejects.toMatchObject({
+      code: "MEMOS_DISABLED",
+      status: 404
+    });
+    expect(db.batch).toHaveBeenCalledTimes(1);
   });
 });

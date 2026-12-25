@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { getSiteSettings, invalidateSiteSettingsCache } from "../src/worker/db";
+import {
+  getSiteSettings,
+  invalidateSiteSettingsCache,
+  isMemosEnabled
+} from "../src/worker/db";
 
 function createSiteDb() {
   const first = vi.fn().mockResolvedValue({
@@ -36,6 +40,7 @@ describe("getSiteSettings cache", () => {
     const b = await getSiteSettings(db, "https://blog.example/media");
 
     expect(a).toEqual(b);
+    expect(await isMemosEnabled(db)).toBe(true);
     expect(first).toHaveBeenCalledTimes(1);
 
     invalidateSiteSettingsCache(db);

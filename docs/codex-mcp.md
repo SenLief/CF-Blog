@@ -53,25 +53,35 @@ export CF_BLOG_ACCESS_CLIENT_SECRET='...'
 
 ## 3. 工具与边界
 
-当前 MCP 提供六个文章工具与四个碎念工具：
+当前 MCP 按写作任务收敛为 14 个工具，覆盖概览、文章、系列与碎念：
+
+概览工具：
+
+- `get_overview`：单次 D1 批量查询返回文章与碎念状态计数、全部系列列表，以及紧凑的最近文章和碎念预览（可选附带已发布标签统计）。
 
 文章工具：
 
-- `search_posts`：按关键词和状态搜索摘要。
-- `get_post`：按 UUID 或 slug 读取完整 Markdown、状态和版本。
-- `create_draft`：创建草稿，不会直接发布。
-- `update_post`：完整更新文章字段。
-- `change_post_status`：发布、转为草稿或归档。
-- `delete_post`：确认标题后删除文章。
+- `search_posts`：按关键词、状态、标签或系列过滤文章，默认返回紧凑摘要（不含正文与摘要，传 `includeExcerpt: true` 可带截断摘要；默认 `limit=10`，支持 `offset` 与 `hasMore`/`nextOffset` 分页）。返回的 `id` 与 `version` 可直接用于修改状态或删除，无需再调 `get_post`。
+- `get_post`：按 UUID 或 slug 读取文章元数据、状态、版本与 Markdown 正文；仅查元数据时可传 `includeContent: false`（跳过 D1 正文列读取）；长文可先传 `outlineOnly: true` 查标题大纲与 `contentLength`，再用 `contentOffset`/`maxContentChars` 分段读取。
+- `create_post`：创建文章，默认保存为草稿（`status: "draft"`）；显式传 `status: "published"` 可一步校验并发布（可选同时传 `groupId` 加入系列），返回新建摘要与版本号 `0`。
+- `update_post`：扁平局部更新文章字段（`title`/`slug`/`excerpt`/`contentMarkdown`/`tags`），并可同时传入 `status`（`published`/`draft`/`archived`）一步完成修改与状态切换；省略字段与原有封面保持不变。
+- `delete_post`：确认标题后永久删除文章。
+
+系列（专题）工具：
+
+- `get_series`：按 UUID 或 slug 单次批量读取单个系列详情及其按顺序排列的已发布文章列表（紧凑条目，默认 `limit=20`，支持 `offset` 与 `hasMore`/`nextOffset` 分页）。
+- `create_series`：创建系列（`slug` 省略时由名称自动生成），可选同时传入 `postIds` 一步加入多篇已发布文章。
+- `update_series`：局部更新系列名称、slug、简介，或通过 `postIds` 替换/重排系列文章顺序。
+- `delete_series`：确认系列名称后删除系列并解除旗下文章关联（不删除文章本身）。
 
 碎念工具（需在站点设置中开启碎念功能）：
 
-- `list_memos`：按关键词、标签和状态查询碎念列表。
+- `list_memos`：按关键词、标签和状态单次批量查询碎念列表（默认 `limit=10`，支持 `offset` 与 `hasMore`/`nextOffset` 分页；正文默认截断至 500 字，媒体默认仅返回 `imageCount`/`videoCount`，传 `includeMedia: true` 获取附件详情）。
 - `create_memo`：发布碎念（默认 `published`，也可传 `status: "draft"` 保存草稿），正文支持 `#标签`、视频链接与可选位置。
 - `update_memo`：按 `expectedVersion` 局部更新碎念正文、状态、置顶、附件或位置。
-- `delete_memo`：按 `expectedVersion` 永久删除碎念（保留媒体库原图）。
+- `delete_memo`：按 `expectedVersion` 原子永久删除碎念（保留媒体库原图）。
 
-媒体上传、系列排序、站点设置和版本恢复仍通过网页后台操作。
+媒体上传、封面更换、系列首页排序、站点设置和版本恢复仍通过网页后台操作。
 
 安全约束：
 
@@ -92,14 +102,13 @@ MCP tool annotations 只用于向客户端描述只读、幂等或破坏性意�
 curl -i https://admin.example.com/mcp
 ```
 
-建议先在 MCP 客户端中执行 `search_posts` 与 `get_post` 验证只读访问，再测试写入：
+建议先在 MCP 客户端中执行 `get_overview`、`search_posts` 与 `get_post` 验证只读访问，再测试写入：
 
-1. 创建一篇临时草稿。
+1. 使用 `create_post` 创建一篇临时草稿（或直接 `status: "published"` 一步发布）。
 2. 读取文章并记录版本。
-3. 使用该版本更新正文。
-4. 明确执行状态变更后发布。
-5. 再次读取并确认状态、Markdown 和版本。
-6. 按需归档，或用完全匹配的标题确认删除测试文章。
+3. 使用 `update_post` 局部更新正文并一步切换 `status: "published"` 发布。
+4. 再次读取并确认状态、Markdown 和版本；按需使用 `create_series`/`update_series` 验证系列编排。
+5. 按需用 `update_post(status: "archived")` 归档，或用完全匹配的标题确认删除测试文章。
 
 ## 5. 轮换与撤销
 

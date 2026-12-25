@@ -7,6 +7,7 @@ type AppContext = {
   Variables: {
     requestId: string;
     userEmail: string;
+    authDurationMs?: number;
   };
 };
 
@@ -26,9 +27,11 @@ function isLocalRequest(url: URL): boolean {
 }
 
 export const requireAccess: MiddlewareHandler<AppContext> = async (c, next) => {
+  const authStartedAt = Date.now();
   const url = new URL(c.req.url);
   if (`${c.env.ENVIRONMENT}` === "development" && isLocalRequest(url)) {
     c.set("userEmail", "local@cf-blog.dev");
+    c.set("authDurationMs", 0);
     await next();
     return;
   }
@@ -52,6 +55,7 @@ export const requireAccess: MiddlewareHandler<AppContext> = async (c, next) => {
           ? result.payload.common_name
           : "access-user";
     c.set("userEmail", actor);
+    c.set("authDurationMs", Date.now() - authStartedAt);
     await next();
   } catch {
     throw new AppError(401, "INVALID_ACCESS_TOKEN", "Access 身份验证失败");
